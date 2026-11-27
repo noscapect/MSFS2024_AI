@@ -57,6 +57,64 @@ focuses on verified configuration changes and operational calls.
 The release package contains the required SimConnect client libraries. The
 MSFS SDK is not required to run the app.
 
+### Full Flight Mode development preview
+
+Full Flight is a proof of concept for Gatebound's passenger experience. The goal
+is one autonomous run from departure gate to arrival gate, with **Return
+control** available if the player chooses to take over. The preview supports
+only the **iniBuilds A320neo V2**. We may add more aircraft once Full Flight
+works reliably on this one.
+
+The preview includes pushback, engine start and departure taxi. Generate a
+current **A20N** SimBrief plan with both runways and
+start at a departure-airport stand with the parking brake set, engines off
+and external power available. Set your Pilot ID or username in **Integrations**.
+
+Select **Start Full Flight preview** on the desktop dashboard. It fetches the
+latest plan and runs parked setup through electrical power, ADIRS NAV, fire
+tests, lights and signs, fuel pumps, APU start and bleed. It checks off Flow 1
+after verification and continues with the standard First Officer flows.
+
+Full Flight sets both flight directors and local QNH from simulator weather
+and checks their readbacks before continuing. It selects FMGC, opens INIT A,
+and requests the current SimBrief plan using the pilot ID configured in the
+iniBuilds tablet. It checks the native tablet airport fields and the aircraft's
+OFP and route receipts. With the MSFS Coherent debugger available in Developer
+Mode, Full Flight imports SimBrief on the tablet's Payload page and selects
+Instant loading after verifying the planned passenger count and weights. It confirms
+actual payload and fuel through simulator telemetry before passing that passenger
+count to GSX and requesting boarding. If boarding is already underway, it gives
+GSX time to finish before applying the load.
+It uses the departure runway, takeoff weight and live simulator
+weather to calculate and confirm takeoff data through the native tablet and MCDU.
+The stock simulator route API loads and reads back the departure and arrival
+procedures. Full Flight enters the INIT B weights using the tablet loadsheet
+and checks the resulting FMGS takeoff weight. **Return control** resumes the
+normal First Officer workflow at the current step. SayIntentions can request
+clearances when Copilot communications is enabled. With built-in ATC, Full
+Flight files the route and uses the simulator's Communications choices to
+request and verify IFR and pushback clearance.
+If GSX auto boarding is enabled,
+the app starts boarding after verifying the tablet load, uses GSX's recommended handler when
+listed, boards both pilots and cabin crew, and waits for GSX to finish boarding
+and loading baggage. The reported boarded count must match SimBrief.
+It declines early tug attachment during preflight.
+
+After confirming APU power, departure configuration, closed doors and
+clearance, Full Flight continues automatically into pushback. It uses the GSX
+pushback route when available and the MSFS tug as its fallback. **Return control**
+hands over the regular flow at its current step.
+The MSFS tug performs a short straight push. Copilot starts Engine 2 and then
+Engine 1 when the tug sequence permits it, and records the regular Flow 4 checks.
+Once the tug is clear and the parking brake is set, Flow 5 uses the named
+taxiways from built-in MSFS ATC to plan a route to the runway holding point.
+It targets 20 knots on clear straights and up to 10 knots in corners. Flow 5
+requires a verified stop short of the runway with the parking brake set.
+
+MSFS treats the left-seat pilot as the player's avatar in this aircraft. The
+simulator hides that avatar in cockpit-camera views. Full Flight preserves the
+current camera and uses the aircraft's existing animated copilot.
+
 ### PMDG 737-800 and 777-300ER
 
 PMDG SDK data broadcast must be enabled in the aircraft options file:

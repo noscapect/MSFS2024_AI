@@ -7,6 +7,66 @@ namespace Msfs2024Ai.Copilot.Tests;
 public sealed class GsxPromptPolicyTests
 {
     [TestMethod]
+    public void FullFlightUsesTheGsxDeicingRecommendationAndRecognizesTheEngineStartHold()
+    {
+        const string title = "Ice warning: do you request the de-icing treatment?";
+        Assert.AreEqual(1, GsxPromptPolicy.FindFullFlightDeicingReply(
+            new GsxMenuSnapshot(title, new[] { "Yes", "No [GSX choice]" })));
+        Assert.AreEqual(0, GsxPromptPolicy.FindFullFlightDeicingReply(
+            new GsxMenuSnapshot(title, new[] { "Yes [GSX default choice]", "No" })));
+        Assert.IsNull(GsxPromptPolicy.FindFullFlightDeicingReply(
+            new GsxMenuSnapshot("Cancel pushback?", new[] { "Yes", "No [GSX choice]" })));
+        Assert.IsTrue(GsxPromptPolicy.DefersEngineStartUntilPushbackEnds(
+            "[GSX] Due to icing conditions, stand-by for engine start until Pushback completed and brakes set"));
+    }
+
+    [TestMethod]
+    public void FullFlightChoosesAStandRouteAndCanStopAStraightPushWithoutAborting()
+    {
+        var directions = new GsxMenuSnapshot("Please select pushback direction",
+            new[] { "QuickEdit Pushback", "Straight Pushback (manual stop)", "Nose right", "Nose left [GSX choice]" });
+        Assert.AreEqual(3, GsxPromptPolicy.FindFullFlightPushbackRoute(directions));
+        Assert.AreEqual(2, GsxPromptPolicy.FindFullFlightPushbackRoute(
+            new GsxMenuSnapshot(directions.Title, directions.Choices.Take(3).ToArray())));
+        Assert.AreEqual(1, GsxPromptPolicy.FindFullFlightPushbackRoute(
+            new GsxMenuSnapshot(directions.Title, directions.Choices.Take(2).ToArray())));
+        Assert.AreEqual(1, GsxPromptPolicy.FindFullFlightStopPushback(new GsxMenuSnapshot("Interrupt pushback?",
+            new[] { "Abort pushback", "Stop here and complete pushback procedure", "Continue pushback" })));
+        Assert.AreEqual(2, GsxPromptPolicy.FindPushbackDirectionAction(new GsxMenuSnapshot("Interrupt pushback?",
+            new[] { "Yes", "No", "Select pushback direction", "Cameras" })));
+        Assert.IsNull(GsxPromptPolicy.FindPushbackDirectionAction(directions));
+        Assert.IsTrue(GsxPromptPolicy.RequestsParkingBrakeRelease("[GSX] Please release your parking brakes."));
+        Assert.IsTrue(GsxPromptPolicy.RequestsParkingBrakeSet("[GSX] Set the parking brake."));
+        Assert.IsTrue(GsxPromptPolicy.ConfirmsGroundCrewClear("[GSX] Left is clear, right is clear"));
+        Assert.IsFalse(GsxPromptPolicy.ConfirmsGroundCrewClear("[GSX] Unlocking gear"));
+        Assert.IsTrue(GsxPromptPolicy.IsWaitingForEngineStart(new GsxMenuSnapshot("Interrupt pushback?",
+            new[] { "Engines not started, call you back later", "Abort pushback" })));
+    }
+
+    [TestMethod]
+    public void FullFlightUsesGsxOperatorRecommendationAndBoardsBothGroups()
+    {
+        var operators = new GsxMenuSnapshot("Select handling operator",
+            new[] { "Back", "Aviapartner", "Belgium Airport Services [GSX choice]" });
+        Assert.AreEqual(2, GsxPromptPolicy.FindFullFlightBoardingReply(operators));
+        Assert.AreEqual(1, GsxPromptPolicy.FindFullFlightBoardingReply(
+            new GsxMenuSnapshot(operators.Title, operators.Choices.Take(2).ToArray())));
+        Assert.AreEqual(3, GsxPromptPolicy.FindFullFlightBoardingReply(
+            new GsxMenuSnapshot("Do you want to board crew?", new[] { "Nobody", "Crew", "Pilots", "Both" })));
+    }
+
+    [TestMethod]
+    public void FullFlightDeclinesEarlyTugAndLeavesUnknownMenusUnanswered()
+    {
+        Assert.AreEqual(1, GsxPromptPolicy.FindFullFlightBoardingReply(
+            new GsxMenuSnapshot("Attach Pushback Tug now?", new[] { "Yes", "No [GSX choice]" })));
+        Assert.IsNull(GsxPromptPolicy.FindFullFlightBoardingReply(
+            new GsxMenuSnapshot("Start pushback now?", new[] { "Yes", "No [GSX choice]" })));
+        Assert.IsNull(GsxPromptPolicy.FindFullFlightBoardingReply(
+            new GsxMenuSnapshot("Select handling operator", new[] { "Back", "Cancel" })));
+    }
+
+    [TestMethod]
     public void CachedGoodEngineMenuCannotBeAnsweredAfterStatusAdvances()
     {
         var menu = new GsxMenuSnapshot(

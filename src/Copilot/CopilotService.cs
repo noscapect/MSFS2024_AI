@@ -13,6 +13,7 @@ using Msfs2024Ai.Copilot.Controls;
 using Msfs2024Ai.Copilot.Diagnostics;
 using Msfs2024Ai.Copilot.Domain;
 using Msfs2024Ai.Copilot.Efb;
+using Msfs2024Ai.Copilot.FullFlight;
 using Msfs2024Ai.Copilot.AircraftAdapters.Asobo737Max;
 using Msfs2024Ai.Copilot.Gsx;
 using Msfs2024Ai.Copilot.Procedures;
@@ -32,7 +33,7 @@ using System.Windows.Forms;
 
 namespace Msfs2024Ai.Copilot;
 
-internal sealed class CopilotService : Form
+internal sealed partial class CopilotService : Form
 {
     private const bool EnableExperimentalFlyByWireA380X = false;
 
@@ -409,6 +410,8 @@ internal sealed class CopilotService : Form
     private void RegisterSimConnectHandlers(SimConnect connection)
     {
         connection.OnRecvSimobjectData += OnAircraftData;
+        connection.OnRecvFacilityData += (_, packet) => _fullFlightTaxi?.Facilities.Receive(packet);
+        connection.OnRecvFacilityDataEnd += (_, packet) => _fullFlightTaxi?.Facilities.Complete(packet);
         connection.OnRecvClientData += OnClientData;
         connection.OnRecvEnumerateInputEvents += OnEnumerateInputEvents;
         connection.OnRecvGetInputEvent += OnGetInputEvent;
@@ -729,6 +732,7 @@ internal sealed class CopilotService : Form
             case CopilotEvent.GsxExternalSystemSet:
                 var tooltip = _gsxFileReader?.ReadTooltip()
                               ?? Array.Empty<string>();
+                if (data.dwData > 0) ObserveFullFlightGsxPushbackStatus(tooltip);
                 var menuInvalidated = _gsx.OnStatusEvent(
                     data.dwData,
                     tooltip,
@@ -761,6 +765,12 @@ internal sealed class CopilotService : Form
                 if (_gsx.OnMenuOpened(menu, DateTime.UtcNow))
                 {
                     CloseGsxChoiceDialog();
+                    UpdateDashboard();
+                    PublishEfbState(force: true);
+                    break;
+                }
+                if (TryAnswerFullFlightGsxPushbackPrompt() || TryAnswerFullFlightGsxBoardingPrompt())
+                {
                     UpdateDashboard();
                     PublishEfbState(force: true);
                     break;
@@ -1021,6 +1031,11 @@ internal sealed class CopilotService : Form
 
     private bool BeginGsxAction(GsxDepartureAction action)
     {
+        if (_fullFlight.IsActive)
+        {
+            AppendDashboardLog("Return control from Full Flight before starting a GSX action.");
+            return false;
+        }
         if (!_settings.EnableGsxIntegration)
         {
             AppendDashboardLog("GSX integration is disabled; use GSX manually if desired.");
@@ -2045,6 +2060,7 @@ internal sealed class CopilotService : Form
         _state.Engine2FireTestCompleted = _engine2FireTestCompleted;
         UpdateTelemetrySanity(_state);
         UpdateCockpitDisplayReadiness(_state);
+        ApplyFullFlightMcduReadback(_state);
 
         VerifyPendingBatteryProcedure();
         VerifyPendingFireTest();
@@ -2058,6 +2074,12 @@ internal sealed class CopilotService : Form
     {
         if (_replayActive)
         {
+            return;
+        }
+        if (data.dwRequestID == A320TaxiFacilities.SensorRequest)
+        {
+            if (data.dwData.Length > 0 && data.dwData[0] is A320TaxiFacilities.Sensors sensors)
+                OnFullFlightTaxiSensors(sensors, DateTime.UtcNow);
             return;
         }
         if ((Request)data.dwRequestID == Request.FlightCalloutState)
@@ -2257,6 +2279,39 @@ internal sealed class CopilotService : Form
         _state = new AircraftState
         {
             Title = raw.Title,
+            LatitudeDegrees = raw.LatitudeDegrees,
+            LongitudeDegrees = raw.LongitudeDegrees,
+            SeaLevelPressureHpa = raw.SeaLevelPressureHpa,
+            CaptainAltimeterHpa = raw.CaptainAltimeterHpa,
+            FirstOfficerAltimeterHpa = raw.FirstOfficerAltimeterHpa,
+            A320CaptainFlightDirectorOn = raw.A320CaptainFlightDirector != 0,
+            A320FirstOfficerFlightDirectorOn = raw.A320FirstOfficerFlightDirector != 0,
+            DepartureInstrumentGaugesOk = raw.AttitudeGaugeFailure == 0
+                && raw.HeadingGaugeFailure == 0 && raw.AltimeterGaugeFailure == 0,
+            A320McduSubsystem = raw.A320McduSubsystem,
+            A320McduPage = raw.A320McduPage,
+            A320McduInitMode = raw.A320McduInitMode,
+            A320McduLoadingSubsystem = raw.A320McduLoadingSubsystem,
+            A320TabletOriginFirst = raw.A320TabletOriginFirst,
+            A320TabletOriginSecond = raw.A320TabletOriginSecond,
+            A320TabletDestinationFirst = raw.A320TabletDestinationFirst,
+            A320TabletDestinationSecond = raw.A320TabletDestinationSecond,
+            A320PayloadKg = raw.A320PayloadKg,
+            GsxBoardingState = raw.GsxBoardingState,
+            GsxBoardedTotal = raw.GsxBoardedTotal,
+            GsxPassengerCount = raw.GsxPassengerCount,
+            NativePushbackAvailable = raw.NativePushbackAvailable > 0,
+            NativePushbackAttached = raw.NativePushbackAttached > 0,
+            NativePushbackWaiting = raw.NativePushbackWaiting > 0,
+            GsxDepartureState = raw.GsxDepartureState,
+            GsxPushbackFrozen = raw.GsxPushbackFrozen > 0,
+            GsxBypassPin = raw.GsxBypassPin > 0,
+            A320Engine1MasterOn = raw.A320Engine1Master > 0.5,
+            A320Engine2MasterOn = raw.A320Engine2Master > 0.5,
+            GsxBoardingServiceCompleted = raw.GsxBoardingState == 6
+                || raw.GsxBoardingState == 1 && raw.GsxBoardingCargoPercent == 100 && raw.GsxBoardedTotal > 0,
+            FuelOnBoardKg = raw.FuelOnBoardKg,
+            A320SimBriefError = raw.A320SimBriefError,
             Pmdg777SdkDataReady = isPmdg777 && _pmdg777Runtime.DataReady,
             Pmdg777BatteryOn = isPmdg777 && pmdg777?.BatteryOn == true,
             Pmdg777IfePassengerSeatsOn = isPmdg777 && pmdg777?.IfePassengerSeatsOn == true,
@@ -3223,21 +3278,21 @@ internal sealed class CopilotService : Form
             && _state.GroundSpeedKnots <= 0.5;
         UpdateTelemetrySanity(_state);
         UpdateCockpitDisplayReadiness(_state);
+        _lastLiveAircraftFrameUtc = nowUtc;
+        UpdateFullFlightFromAircraft(nowUtc);
         _flightTelemetryStore.Record(_state, DateTime.UtcNow);
 
         VerifyPendingProcedure();
         VerifyPendingFireTest();
         TryRestoreProcedureSession();
+        AdvanceFullFlightDeparture(_state);
+        AdvanceFullFlightPushback(_state, nowUtc);
+        AdvanceFullFlightTaxi(_state, nowUtc);
         _procedureRunner.Update(_state);
         TryStartPendingGsxEngineFlow();
         TryStartPendingBeforeTakeoffFlow();
         TryStartPendingTakeoffFlow();
         UpdateCruiseSeatbeltMonitoring();
-        if (_procedureRunner.Status == ProcedureStatus.Completed
-            && _procedureRunner.Definition != null)
-        {
-            _completedProcedureIds.Add(_procedureRunner.Definition.Id);
-        }
         UpdateDashboard();
         PublishEfbState();
         FinishProcedureOneShotIfTerminal();
@@ -3895,6 +3950,14 @@ internal sealed class CopilotService : Form
 
     private void DrainCommands()
     {
+        var now = DateTime.UtcNow;
+        CheckFullFlightAvailability(now);
+        if (_fullFlightDeparture != null && now - _lastLiveAircraftFrameUtc >= FullFlightTelemetryTimeout)
+            EndFullFlightDeparture("Live aircraft telemetry was interrupted. Control returned.", pauseProcedure: true);
+        if (_fullFlightPushback != null && now - _lastLiveAircraftFrameUtc >= FullFlightTelemetryTimeout)
+            EndFullFlightPushback("Live aircraft telemetry was interrupted during pushback. Control returned.", abort: true);
+        if (_fullFlightTaxi is { } taxi && now - (taxi.LastSensor == default ? taxi.Started : taxi.LastSensor) > TimeSpan.FromSeconds(5))
+            EndFullFlightTaxi("Live taxi telemetry was interrupted. Control returned.", abort: true);
         TryExecuteOneShotCommand();
         _automation.Drain(command =>
         {
@@ -3906,9 +3969,15 @@ internal sealed class CopilotService : Form
         });
     }
 
-    private void ExecuteCommand(string command)
+    private void ExecuteCommand(string command, bool fromFullFlight = false)
     {
         var normalized = command.Trim().ToLowerInvariant();
+        if (_fullFlight.IsActive && !fromFullFlight
+            && normalized is not ("status" or "checklist" or "phase" or "capabilities" or "help"))
+        {
+            AppendDashboardLog("Return control from Full Flight before running First Officer commands.");
+            return;
+        }
         if (normalized.StartsWith("a310 ", StringComparison.Ordinal))
         {
             if (_state?.IsIniBuildsA310 != true)
@@ -4247,13 +4316,23 @@ internal sealed class CopilotService : Form
                 ConfirmProcedureStep();
                 break;
             case "procedure pause":
-                _procedureRunner.Pause();
+                if (_fullFlightTaxi != null)
+                    EndFullFlightTaxi("Taxi automation paused. Control returned.", abort: true);
+                else if (_fullFlightPushback != null)
+                    EndFullFlightPushback("Pushback automation paused. Control returned.", abort: true);
+                else if (_fullFlightDeparture != null)
+                    EndFullFlightDeparture("Departure preparation paused. Control returned.", pauseProcedure: true);
+                else
+                    _procedureRunner.Pause();
                 FinishOneShot();
                 break;
             case "procedure resume":
                 ResumeProcedure();
                 break;
             case "procedure cancel":
+                EndFullFlightTaxi("Taxi automation cancelled. Control returned.", abort: true);
+                EndFullFlightPushback("Pushback automation cancelled. Control returned.", abort: true);
+                EndFullFlightDeparture("Departure preparation cancelled. Control returned.");
                 CancelFuelPumpSequence();
                 CancelPendingSayIntentionsAtcRequest();
                 if (_pendingGsxEngineStartProcedure != null)
@@ -5059,6 +5138,20 @@ internal sealed class CopilotService : Form
 
     private void StartProcedure(ProcedureDefinition definition)
     {
+        if (_fullFlight.IsActive) return;
+        if (_fullFlightTaxi != null && (definition != A320ProcedureLibrary.AfterStartAndTaxi || IsProcedureActive(_procedureRunner.Status))) return;
+        if (_fullFlightPushback != null
+            && (definition != A320ProcedureLibrary.EngineStartSequence || !_fullFlightPushback.EngineFlowStarted
+                || IsProcedureActive(_procedureRunner.Status)))
+            return;
+        if (_fullFlightDeparture != null)
+        {
+            var readyForFlowThree = _procedureRunner.Definition == A320ProcedureLibrary.FlightComputerAndPreFlight
+                && _procedureRunner.Status == ProcedureStatus.Completed;
+            if (definition != A320ProcedureLibrary.FlightComputerAndPreFlight
+                && (definition != A320ProcedureLibrary.ApuStartAndPushback || !readyForFlowThree))
+                return;
+        }
         if (_state == null)
         {
             Console.Error.WriteLine("Cannot start procedure: aircraft state is unavailable.");
@@ -5086,6 +5179,7 @@ internal sealed class CopilotService : Form
                 definition.Id,
                 "engine-start-sequence",
                 StringComparison.OrdinalIgnoreCase)
+            && _fullFlightPushback == null
             && ShouldCoordinateGsxDeparture()
             && !IsEngineStartPhaseStarted(_state))
         {
@@ -5166,6 +5260,9 @@ internal sealed class CopilotService : Form
         AutomationInvalidationReason reason,
         string? detail = null)
     {
+        _lastLiveAircraftFrameUtc = DateTime.MinValue;
+        StopFullFlight("Simulator or aircraft session changed. Control returned.", releaseFireTest: false);
+        if (reason == AutomationInvalidationReason.AircraftChanged) _fullFlight.ClearPlan();
         var policy = AutomationInvalidationPolicy.For(reason);
         var generation = _automation.InvalidateLiveWork();
 
@@ -5573,6 +5670,7 @@ internal sealed class CopilotService : Form
 
     private bool TryAutoSelectSayIntentionsPushbackDirection()
     {
+        if (_fullFlight.IsActive || _fullFlightDeparture != null) return false;
         var gsx = _gsx.Snapshot;
         if (!gsx.MenuOpen
             || _state == null
@@ -5607,6 +5705,7 @@ internal sealed class CopilotService : Form
 
     private bool TryAutoAcceptGsxAttachPushbackTug()
     {
+        if (_fullFlight.IsActive || _fullFlightDeparture != null) return false;
         var gsx = _gsx.Snapshot;
         var departureFlowActive =
             (string.Equals(
@@ -5647,6 +5746,7 @@ internal sealed class CopilotService : Form
 
     private bool TryAutoContinueGsxPushback()
     {
+        if (_fullFlight.IsActive || _fullFlightDeparture != null) return false;
         var gsx = _gsx.Snapshot;
         var departureFlowActive =
             string.Equals(
@@ -6367,6 +6467,10 @@ internal sealed class CopilotService : Form
 
     private void ResetFlightProgress()
     {
+        EndFullFlightTaxi("Taxi automation reset. Control returned.", abort: true);
+        EndFullFlightPushback("Pushback automation reset. Control returned.", abort: true);
+        EndFullFlightDeparture("Departure preparation reset. Control returned.");
+        _fullFlight.ClearPlan();
         CancelFuelPumpSequence();
         CancelPendingSayIntentionsAtcRequest();
         _procedureRunner.Cancel();
@@ -7020,6 +7124,11 @@ internal sealed class CopilotService : Form
 
     private void ConfirmProcedureStep()
     {
+        if (_fullFlightPushback != null || _fullFlightTaxi != null)
+        {
+            AppendDashboardLog("Full Flight is verifying engine and tug state. Use Return control for manual operation.");
+            return;
+        }
         if (_state == null)
         {
             Console.Error.WriteLine("Cannot confirm procedure step: aircraft state is unavailable.");
@@ -7028,6 +7137,28 @@ internal sealed class CopilotService : Form
         }
 
         var step = _procedureRunner.CurrentStep;
+        if (_fullFlightDeparture != null && (IsFullFlightMcduCheckpoint(step?.Id)
+            || step?.Id == "captain-fd-qnh" && !A320ParkedDeparture.DepartureInstrumentsVerified(_state)
+            || step?.Id == "captain-displays" && !A320ParkedDeparture.DepartureDisplaysVerified(_state)))
+        {
+            AppendDashboardLog("Full Flight is waiting for verified aircraft state. Use Return control for manual preflight.");
+            return;
+        }
+        if (_fullFlightDeparture != null && step?.Id == "captain-ifr-clearance"
+            && !_state.AtcClearedIfr && _fullFlightVerifiedAtcStep != step.Id)
+        {
+            AppendDashboardLog("Waiting for IFR clearance from MSFS ATC or SayIntentions.");
+            return;
+        }
+        if (_fullFlightDeparture != null && step?.Id == "captain-pushback-clearance")
+        {
+            var blocker = FullFlightPushbackClearanceBlocker(_state);
+            if (blocker != null || _fullFlightVerifiedAtcStep != step.Id)
+            {
+                AppendDashboardLog(blocker ?? "Waiting for verified pushback clearance from ATC.");
+                return;
+            }
+        }
         var stepIndex = _procedureRunner.CurrentStepIndex;
         _procedureRunner.ConfirmManualStep(_state);
         if (step != null
@@ -7037,6 +7168,7 @@ internal sealed class CopilotService : Form
                 "captain-pushback-clearance",
                 StringComparison.OrdinalIgnoreCase)
             && !_gsx.Snapshot.DepartureRequestedThisFlight
+            && _fullFlightDeparture == null
             && _settings.GsxAutomaticallyPrepareDeparture)
         {
             _gsx.SetDepartureRequestedThisFlight(
@@ -7060,7 +7192,8 @@ internal sealed class CopilotService : Form
 
     private void OnProcedureChanged()
     {
-        if (!_gsx.Snapshot.BoardingRequestedThisFlight
+        if (_fullFlightDeparture == null
+            && !_gsx.Snapshot.BoardingRequestedThisFlight
             && _settings.GsxAutomaticallyRequestBoarding
             && string.Equals(
                 _procedureRunner.Definition?.Id,
@@ -7079,6 +7212,8 @@ internal sealed class CopilotService : Form
             : null;
         var newlyCompleted = _procedureRunner.Status == ProcedureStatus.Completed
             && completedDefinition != null
+            && (_fullFlightDeparture == null || completedDefinition != A320ProcedureLibrary.ApuStartAndPushback
+                || (_state != null && CanFinishFullFlightPushback(_state)))
             && _completedProcedureIds.Add(completedDefinition.Id);
         if (newlyCompleted)
         {
@@ -7088,7 +7223,7 @@ internal sealed class CopilotService : Form
         PrintProcedureUpdate();
         PublishEfbState(force: true);
 
-        var nextFlow = completedDefinition == null
+        var nextFlow = completedDefinition == null || _fullFlightDeparture != null || _fullFlightPushback != null || _fullFlightTaxi != null
             ? null
             : GetAutomaticNextFlow(completedDefinition.Id);
         if (nextFlow != null)
@@ -7128,7 +7263,8 @@ internal sealed class CopilotService : Form
             _forwardTaxiObservedThisFlight = false;
         }
 
-        if (_gsx.Snapshot.DepartureRequestedThisFlight
+        if (_fullFlightDeparture != null
+            || _gsx.Snapshot.DepartureRequestedThisFlight
             || !_settings.GsxAutomaticallyPrepareDeparture
             || !string.Equals(
                 step.Id,
@@ -8996,7 +9132,9 @@ internal sealed class CopilotService : Form
         var electricalPowerEstablished =
             state.Battery1On
             && state.Battery2On
-            && state.ExternalPowerOn;
+            && (state.ExternalPowerOn
+                || state.IsA320NeoV2 && (_fullFlight.IsActive || _fullFlightDeparture != null)
+                && A320ParkedDeparture.HasApuElectricalPower(state));
         if (!electricalPowerEstablished)
         {
             _electricalPowerStableSinceUtc = null;
@@ -9653,7 +9791,8 @@ internal sealed class CopilotService : Form
                         $"Active readback observed: {active}"
                     });
                 AppendDashboardLog(message);
-                _procedureRunner.Fail(message);
+                if (_fullFlight.IsActive) StopFullFlight($"{message} Control returned.");
+                else _procedureRunner.Fail(message);
                 FinishOneShot(4);
             }
             return;
@@ -9698,7 +9837,8 @@ internal sealed class CopilotService : Form
                     $"Active readback observed: {active}"
                 });
             AppendDashboardLog(message);
-            _procedureRunner.Fail(message);
+            if (_fullFlight.IsActive) StopFullFlight($"{message} Control returned.");
+            else _procedureRunner.Fail(message);
             FinishOneShot(4);
         }
     }
@@ -11954,7 +12094,7 @@ internal sealed class CopilotService : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             Padding = new Padding(10, 7, 10, 7),
             BackColor = System.Drawing.Color.White,
             Margin = new Padding(0, 0, 0, 14)
@@ -12254,6 +12394,7 @@ internal sealed class CopilotService : Form
         flightSetupPanel.Controls.Add(payloadOverviewButton);
         settingsPanel.Controls.Add(flightSetupPanel, 0, 0);
         settingsPanel.Controls.Add(preferencesPanel, 0, 1);
+        settingsPanel.Controls.Add(BuildFullFlightControls(), 0, 2);
         root.Controls.Add(settingsPanel);
 
         var timelineGroup = new GroupBox
@@ -14526,6 +14667,8 @@ internal sealed class CopilotService : Form
 
         AppendDashboardLog(
             SayIntentionsAtcResponseClassifier.VerificationMessage(pendingStepId));
+        if (_fullFlightDeparture != null)
+            _fullFlightVerifiedAtcStep = pendingStepId;
         _pendingSayIntentionsAtcStepId = null;
         _pendingSayIntentionsAtcBaselineId = 0;
         _pendingSayIntentionsAtcStartedUtc = null;
@@ -15541,6 +15684,12 @@ internal sealed class CopilotService : Form
     private async Task HandleConfirmButtonAsync()
     {
         var step = _procedureRunner.CurrentStep;
+        if (_fullFlightDeparture != null && step?.Id == "captain-pushback-clearance"
+            && _state != null && FullFlightPushbackClearanceBlocker(_state) is { } blocker)
+        {
+            AppendDashboardLog(blocker);
+            return;
+        }
         if (IsPushbackClearanceBlockedByGsx(step))
         {
             AppendDashboardLog(
@@ -15574,15 +15723,20 @@ internal sealed class CopilotService : Form
 
         _sayIntentionsHandoffInProgress = true;
         UpdateProcedureActionButtons();
+        using var departureCancellation = _fullFlightDeparture == null ? null
+            : CancellationTokenSource.CreateLinkedTokenSource(
+                _sayIntentionsCancellation.Token, _fullFlightDeparture.Token);
+        var cancellationToken = departureCancellation?.Token ?? _sayIntentionsCancellation.Token;
         try
         {
             var communications = await _sayIntentionsClient.GetCommunicationsAsync(
                 flight,
-                _sayIntentionsCancellation.Token);
+                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (await TryCompleteCurrentSayIntentionsAtcStepFromHistoryAsync(
                     flight,
                     communications,
-                    _sayIntentionsCancellation.Token))
+                    cancellationToken))
             {
                 return;
             }
@@ -15594,7 +15748,7 @@ internal sealed class CopilotService : Form
                 true);
             var accepted = await EnsureSayIntentionsCopilotModeAsync(
                 flight,
-                _sayIntentionsCancellation.Token,
+                cancellationToken,
                 desiredOverride: true);
             if (!accepted)
             {
@@ -15611,9 +15765,10 @@ internal sealed class CopilotService : Form
                 // only when this checkpoint actually changed communications.
                 await Task.Delay(
                     TimeSpan.FromSeconds(2),
-                    _sayIntentionsCancellation.Token);
+                    cancellationToken);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             _pendingSayIntentionsAtcStepId = step.Id;
             _pendingSayIntentionsAtcStartedUtc = DateTime.UtcNow;
             var instructionAccepted =
@@ -15623,13 +15778,14 @@ internal sealed class CopilotService : Form
                     ? await _sayIntentionsClient.TriggerCopilotActionAsync(
                         flight,
                         actionName,
-                        _sayIntentionsCancellation.Token)
+                        cancellationToken)
                     : await _sayIntentionsClient.AskCopilotAsync(
                         flight,
                         step.Id == "fo-taxi-clearance"
                             ? "Request our taxi clearance."
                             : "Report ready for departure and request takeoff clearance.",
-                        _sayIntentionsCancellation.Token);
+                        cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (!instructionAccepted)
             {
                 _pendingSayIntentionsAtcStepId = null;
@@ -15658,7 +15814,7 @@ internal sealed class CopilotService : Form
             AppendDashboardLog(
                 "SayIntentions could not start the First Officer communication. Check the integration, then press Confirm again.");
         }
-        catch (OperationCanceledException) when (_sayIntentionsCancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Normal application shutdown.
         }
@@ -15924,6 +16080,7 @@ internal sealed class CopilotService : Form
 
     private async Task ImportLatestSimBriefAsync(bool showReview, bool automatic)
     {
+        if (_fullFlight.IsActive) return;
         if (_simBriefImportInProgress) return;
         if (IsProcedureActive(_procedureRunner.Status))
         {
@@ -16647,6 +16804,11 @@ internal sealed class CopilotService : Form
 
     private void StartSelectedReplay()
     {
+        if (_fullFlight.IsActive)
+        {
+            AppendDashboardLog("Return control from Full Flight before starting replay.");
+            return;
+        }
         if (_replayFlightBox?.SelectedItem is not ReplayFlightItem item)
         {
             AppendDashboardLog("No completed flight recording is available.");
@@ -16695,6 +16857,7 @@ internal sealed class CopilotService : Form
         _replayActive = false;
         if (wasActive)
         {
+            _lastLiveAircraftFrameUtc = DateTime.MinValue;
             AppendDashboardLog("Replay stopped; live simulator telemetry resumed.");
         }
         RefreshReplayFlightList();
@@ -16937,6 +17100,7 @@ internal sealed class CopilotService : Form
 
     private void UpdateDashboard()
     {
+        UpdateFullFlightControls();
         if (!_showUi || _state == null)
         {
             return;
@@ -17475,7 +17639,7 @@ internal sealed class CopilotService : Form
 
     private bool CanStartDashboardProcedure(ProcedureDefinition? definition)
     {
-        if (definition == null
+        if (_fullFlight.IsActive || definition == null
             || _state == null
             || Connection == null
             || IsProcedureActive(_procedureRunner.Status)
@@ -17497,7 +17661,7 @@ internal sealed class CopilotService : Form
 
     private bool CanStartSelectedDashboardProcedure(ProcedureDefinition? definition)
     {
-        if (definition == null
+        if (_fullFlight.IsActive || definition == null
             || _state == null
             || Connection == null
             || IsProcedureActive(_procedureRunner.Status)
@@ -17514,6 +17678,8 @@ internal sealed class CopilotService : Form
         var step = _procedureRunner.CurrentStep;
         return _procedureRunner.Status == ProcedureStatus.WaitingForManualAction
                && step != null
+               && (_fullFlightDeparture == null || !IsFullFlightMcduCheckpoint(step.Id)
+                   && step.Id is not ("captain-fd-qnh" or "captain-displays"))
                && _pendingGsxEngineStartProcedure == null
                && !IsTaxiToHoldingPointTransition(_state)
                && !IsPushbackClearanceBlockedByGsx(step)
@@ -17657,6 +17823,15 @@ internal sealed class CopilotService : Form
         }
         if (status == ProcedureStatus.WaitingForManualAction)
         {
+            if (_fullFlightDeparture != null)
+            {
+                if (step.Id == "captain-fd-qnh")
+                    return "Full Flight is verifying both flight directors and departure QNH.";
+                if (step.Id == "captain-displays")
+                    return "Full Flight is checking the instrument and display readbacks.";
+                if (IsFullFlightMcduCheckpoint(step.Id))
+                    return _fullFlightMcduStatus;
+            }
             if (IsPushbackClearanceBlockedByGsx(step))
             {
                 return "Waiting for: GSX boarding completion before requesting pushback and engine-start clearance.";
@@ -17996,6 +18171,9 @@ internal sealed class CopilotService : Form
         }
 
         var procedures = ProcedureCatalog.ForAircraft(_state);
+        var verified = _fullFlight.Plan != null && !_replayActive && _state != null
+            ? procedures.Select(flow => A320ParkedDeparture.VerifiedStepCount(flow, _state)).ToArray()
+            : Array.Empty<int>();
         var refreshRequired = _flowList.Items.Count != procedures.Count;
         for (var index = 0; !refreshRequired && index < procedures.Count; index++)
         {
@@ -18004,6 +18182,7 @@ internal sealed class CopilotService : Form
                 || !string.Equals(existing.Definition.Id, procedure.Id, StringComparison.OrdinalIgnoreCase)
                 || existing.Completed != _completedProcedureIds.Contains(procedure.Id)
                 || existing.Recommended != (procedure.Id == recommendedId)
+                || existing.VerifiedSteps != (verified.Length == 0 ? 0 : verified[index])
                 || existing.Active != (procedure.Id == activeId);
         }
         if (!refreshRequired)
@@ -18021,7 +18200,8 @@ internal sealed class CopilotService : Form
                 procedure,
                 _completedProcedureIds.Contains(procedure.Id),
                 procedure.Id == recommendedId,
-                procedure.Id == activeId);
+                procedure.Id == activeId,
+                verified.Length == 0 ? 0 : verified[index]);
             if (index < _flowList.Items.Count)
             {
                 _flowList.Items[index] = item;
@@ -18096,6 +18276,12 @@ internal sealed class CopilotService : Form
                 true,
                 "State refresh acknowledged.");
             PublishEfbState(force: true);
+            return;
+        }
+
+        if (_fullFlight.IsActive)
+        {
+            SendEfbCommandResult(command.RequestId, false, "Return control from Full Flight on the desktop.");
             return;
         }
 
@@ -18447,14 +18633,15 @@ internal sealed class CopilotService : Form
                         ["id"] = flow.Id,
                         ["name"] = flow.Name,
                         ["automationSummary"] = flow.AutomationSummary,
-                        ["state"] = string.Equals(
+                        ["state"] = _completedProcedureIds.Contains(flow.Id)
+                                    && (_procedureRunner.Status == ProcedureStatus.Completed || flow.Id != definition?.Id)
+                            ? "done"
+                            : string.Equals(
                                         flow.Id,
                                         definition?.Id,
                                         StringComparison.OrdinalIgnoreCase)
                             ? "current"
-                            : _completedProcedureIds.Contains(flow.Id)
-                                ? "done"
-                                : string.Equals(
+                            : string.Equals(
                                     flow.Id,
                                     recommendation?.Id,
                                     StringComparison.OrdinalIgnoreCase)
@@ -18667,7 +18854,7 @@ internal sealed class CopilotService : Form
         {
             TextRenderer.DrawText(
                 e.Graphics,
-                item.Definition.AutomationSummary,
+                item.Summary,
                 detailFont,
                 new System.Drawing.Rectangle(e.Bounds.Right - 82, e.Bounds.Top + 3, 78, 24),
                 System.Drawing.Color.DimGray,
@@ -18790,6 +18977,11 @@ internal sealed class CopilotService : Form
         _disposingOrDisposed = true;
         if (disposing)
         {
+            EndFullFlightTaxi("Copilot closed during taxi. Control returned.", abort: true);
+            EndFullFlightPushback("Copilot closed during pushback. Control returned.", abort: true);
+            _fullFlightImport?.Cancel();
+            _fullFlightDeparture?.Cancel();
+            _fullFlightDeparture?.Dispose();
             _pendingFuelPumpSequence = null;
             StopFuelPumpSequenceTimer();
             if (_pendingFireTest != null)
@@ -18974,18 +19166,24 @@ internal sealed class CopilotService : Form
             ProcedureDefinition definition,
             bool completed = false,
             bool recommended = false,
-            bool active = false)
+            bool active = false,
+            int verifiedSteps = 0)
         {
             Definition = definition;
             Completed = completed;
             Recommended = recommended;
             Active = active;
+            VerifiedSteps = verifiedSteps;
         }
 
         public ProcedureDefinition Definition { get; }
         public bool Completed { get; }
         public bool Recommended { get; }
         public bool Active { get; }
+        public int VerifiedSteps { get; }
+        public string Summary => !Completed && VerifiedSteps > 0
+            ? $"{VerifiedSteps}/{Definition.Steps.Count} verified"
+            : Definition.AutomationSummary;
         public string DisplayName
         {
             get
@@ -18997,13 +19195,13 @@ internal sealed class CopilotService : Form
                         : Recommended
                             ? "[NEXT]"
                             : "[    ]";
-                return $"{status} {Definition.Name} - {Definition.AutomationSummary}";
+                return $"{status} {Definition.Name} - {Summary}";
             }
         }
 
         public override string ToString() =>
             $"{(Completed ? "[DONE]" : Active ? "[ACTIVE]" : Recommended ? "[NEXT]" : " ")} " +
-            $"{Definition.Name} - {Definition.AutomationSummary}";
+            $"{Definition.Name} - {Summary}";
     }
 }
 

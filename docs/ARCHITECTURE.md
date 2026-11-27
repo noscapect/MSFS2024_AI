@@ -207,6 +207,71 @@ readbacks, and the final virtual-FO PREFLIGHT verification is derived from the
 complete readback set. Manual steps in this flow are reserved for genuine
 Captain setup and clearance work.
 
+### Full Flight Mode
+
+Full Flight is the proof of concept for Gatebound's autonomous passenger
+experience. One start action begins a continuous gate-to-gate run. Procedure
+boundaries record normal flow progress and advance automatically when their
+conditions are verified. The player can choose **Return control** during a run.
+The proof of concept is limited to the iniBuilds A320neo V2. Support for other
+aircraft may follow once the full run works reliably on this aircraft.
+
+The desktop preview owns a short-lived SimBrief plan and includes
+pushback, engine start and departure taxi on the iniBuilds A320neo V2. It reuses First Officer
+commands and readback predicates, verifies each fuel pump individually, and
+waits for the verified APU master to settle before sending START. It acquires
+control when the First Officer runner has no active procedure and releases it
+on completion, user cancellation, loss of a required readback, or a simulator
+session change.
+
+Parked setup records Flow 1 in the regular completion list after the engine
+and APU fire tests and the normal checklist pass. Full Flight then uses the
+standard preflight and APU/pushback flows. It requests clearance through
+SayIntentions when enabled and reuses the GSX boarding coordinator. After
+verified clearance and departure preparation, the same Full Flight run
+requests a GSX route or the native tug, waits for actual movement, and runs the
+ordinary Flow 4 engine-start sequence using native A320 controls and existing
+starter, fuel flow, and stabilization readbacks. It starts Flow 5 after
+verifying the tug is clear and the parking brake is set. MCDU tasks keep
+their normal checkpoints.
+
+The public SimConnect AI flight-plan API targets AI-controlled aircraft.
+BeyondATC documents control of the aircraft it injects. The Full Flight
+controller uses the loaded aircraft's simulator controls and will use its
+built-in flight management and autoflight.
+[SimConnect AI flight-plan API](https://docs.flightsimulator.com/msfs2024/flighting/programming-apis/simconnect/api-reference/ai-object/simconnect_aisetaircraftflightplan/)
+[BeyondATC traffic documentation](https://wiki.beyondatc.net/knowledge-base/live-traffic/)
+
+The A320neo V2 dispatch import uses the existing MCDU FMGC, INIT and INIT
+REQUEST keys. The live MCDU page and subsystem readbacks guard the line-select
+keys. The matching iniBuilds OFP cache, generated route file and tablet airport
+fields verify the upload. The cache includes the planned payload and block fuel.
+Full Flight uses the local MSFS SDK Coherent debugger to invoke the native
+Payload page's SimBrief and Instant loading controls. The adapter requires an
+exact A320neo tablet, a parked aircraft with engines off and a matching airport
+pair. It checks the tablet's planned payload and fuel against the current OFP
+before applying the load. Aircraft payload and fuel telemetry independently
+verify completion. The session cancels pending tablet commands when control is
+returned. After load verification the native Take Off page selects the OFP
+runway, uses the planned takeoff weight and live simulator weather, and sends
+the calculated speeds to the FMGS. Full Flight verifies the active runway
+against the tablet takeoff distance and confirms the uplink on the PERF page.
+The simulator's route interface supplies the active FMGS procedure and route
+readback. INIT B uses the tablet loadsheet and the FMGS takeoff-weight
+readback. Built-in ATC filing is verified against the ATC route, and radio
+clearances use current Communications options and the aircraft's replies.
+[iniBuilds SimBrief import](https://forum.inibuilds.com/topic/24119-how-to-import-flightplans-from-simbrief/)
+[iniBuilds WASM paths](https://forum.inibuilds.com/topic/24256-how-to-clear-the-wasm-folder/)
+[MSFS Coherent debugger](https://docs.flightsimulator.com/msfs2024/html/6_Programming_APIs/JavaScript/Coherent_GT_Debugger.htm)
+
+Departure taxi matches the built-in ATC clearance to SimConnect taxi nodes,
+paths and runway holding points. The A320 controller uses live position, heading,
+groundspeed and calibrated throttle inputs to follow the route. It targets
+20 knots on clear straights, up to 10 knots in corners, and lower speeds on
+narrow sections and near the holding point. Full Flight completes Flow 5
+after it verifies the aircraft is stopped short with the parking brake set.
+[SimConnect facility definitions](https://docs.flightsimulator.com/msfs2024/flighting/programming-apis/simconnect/api-reference/facilities/simconnect_addtofacilitydefinition/)
+
 ### SimConnect transport
 
 Maintains the simulator connection, subscriptions, event transmission,

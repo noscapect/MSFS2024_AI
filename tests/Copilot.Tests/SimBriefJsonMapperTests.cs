@@ -78,6 +78,7 @@ public sealed class SimBriefJsonMapperTests
         Assert.AreEqual(67549d, plan.TakeoffWeight);
         Assert.AreEqual(63876d, plan.LandingWeight);
         Assert.AreEqual(imported, plan.ImportedUtc);
+        Assert.AreEqual(DateTimeOffset.FromUnixTimeSeconds(1752500000).UtcDateTime, plan.GeneratedUtc);
         Assert.AreEqual(1, plan.Navlog.Count);
         Assert.AreEqual("NORKU", plan.Navlog[0].Identifier);
         Assert.AreEqual("NORK2S", plan.Navlog[0].ViaAirway);
@@ -85,6 +86,30 @@ public sealed class SimBriefJsonMapperTests
         Assert.AreEqual(4.5678, plan.Navlog[0].Longitude);
         Assert.AreEqual(12000, plan.Navlog[0].AltitudeFeet);
         Assert.IsTrue(plan.Navlog[0].IsSidStar);
+    }
+
+    [TestMethod]
+    public void Parse_JsonV2TimestampAndCoordinatesAreCultureIndependent()
+    {
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("nl-NL");
+            var plan = SimBriefJsonMapper.Parse("""
+                {
+                  "params": { "time_generated": "2026-11-21T22:32:36Z" },
+                  "origin": { "pos_lat": 52.3086, "pos_long": "4.7639" }
+                }
+                """, DateTime.UtcNow);
+
+            Assert.AreEqual(new DateTime(2026, 11, 21, 22, 32, 36, DateTimeKind.Utc), plan.GeneratedUtc);
+            Assert.AreEqual(52.3086, plan.OriginLatitudeDegrees);
+            Assert.AreEqual(4.7639, plan.OriginLongitudeDegrees);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+        }
     }
 
     [TestMethod]

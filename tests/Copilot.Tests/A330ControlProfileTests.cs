@@ -37,8 +37,8 @@ public sealed class A330ControlProfileTests
             expectedSteps,
             A330ControlProfile.FlapRetractionStepCount(currentHandleIndex));
         Assert.IsTrue(A330ControlProfile.FlapStepIntervalMilliseconds >= 500);
-        Assert.IsFalse(A330ControlProfile.FlapsRetractOneDetentCommand.Contains(
+        Assert.IsTrue(A330ControlProfile.FlapsRetractOneDetentCommand.IndexOf(
             ") 16384",
-            StringComparison.Ordinal));
+            StringComparison.Ordinal) < 0);
     }
 }

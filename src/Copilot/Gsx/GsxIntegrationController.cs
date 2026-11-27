@@ -636,6 +636,15 @@ internal sealed class GsxIntegrationController
             return;
         }
 
+        if (_pendingAction == GsxDepartureAction.Boarding
+            && GsxDepartureCoordinator.IsBoardingAlreadyUnderway(_menu))
+        {
+            _boardingRequestedThisFlight = true;
+            CancelPendingAction();
+            _effects.DashboardLog("GSX boarding is already in progress. Monitoring the existing service.");
+            return;
+        }
+
         var choice = GsxDepartureCoordinator.FindChoice(_menu, _pendingAction.Value);
         if (!choice.HasValue)
         {

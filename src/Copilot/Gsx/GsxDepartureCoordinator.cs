@@ -52,9 +52,7 @@ internal static class GsxDepartureCoordinator
                 GsxDepartureAction.Boarding =>
                     value.Contains("boarding")
                     && !value.Contains("deboarding")
-                    && (value.Contains("request")
-                        || value.Contains("start")
-                        || value.Contains("board")),
+                    && !IsBoardingProgressOption(value),
                 GsxDepartureAction.PrepareForDeparture =>
                     value.Contains("prepare")
                     && value.Contains("departure")
@@ -75,6 +73,14 @@ internal static class GsxDepartureCoordinator
 
         return null;
     }
+
+    public static bool IsBoardingAlreadyUnderway(GsxMenuSnapshot menu) =>
+        GsxPromptPolicy.IsRootServicesMenu(menu)
+        && menu.Choices.Select(Normalize).Any(IsBoardingProgressOption);
+
+    private static bool IsBoardingProgressOption(string choice) =>
+        choice.StartsWith("boarding in progress", StringComparison.Ordinal)
+        || choice.StartsWith("baggage loading in progress", StringComparison.Ordinal);
 
     private static string Normalize(string value) =>
         new string(value

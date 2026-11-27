@@ -54,8 +54,8 @@ public sealed class Pmdg777ControlProfileTests
     [TestMethod]
     public void SdkBoundaryCannotFallBackToThe737Ng3Namespace()
     {
-        Assert.IsFalse(Pmdg777ControlProfile.DataName.Contains("NG3", StringComparison.Ordinal));
-        Assert.IsFalse(Pmdg777ControlProfile.ControlName.Contains("NG3", StringComparison.Ordinal));
+        Assert.IsTrue(Pmdg777ControlProfile.DataName.IndexOf("NG3", StringComparison.Ordinal) < 0);
+        Assert.IsTrue(Pmdg777ControlProfile.ControlName.IndexOf("NG3", StringComparison.Ordinal) < 0);
         Assert.AreEqual("pmdg-aircraft-77w", Pmdg777ControlProfile.PackageName);
         Assert.AreEqual("777_Options.ini", Pmdg777ControlProfile.OptionsFileName);
     }

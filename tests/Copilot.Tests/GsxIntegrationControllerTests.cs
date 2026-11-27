@@ -10,6 +10,20 @@ public sealed class GsxIntegrationControllerTests
         new(2026, 8, 24, 12, 0, 0, DateTimeKind.Utc);
 
     [TestMethod]
+    public void BoardingInProgressIsAdoptedWithoutSendingAnotherGsxChoice()
+    {
+        using var runtime = new TestRuntime();
+        runtime.Controller.ObserveTelemetry(true, false, Now);
+        Assert.IsTrue(runtime.Controller.BeginAction(GsxDepartureAction.Boarding, Now));
+        runtime.Controller.OnMenuOpened(Menu("Activate Services at EBBR/Brussels National",
+            "Request Deboarding", "Baggage loading in progress", "Prepare for Push-back and Departure"), Now);
+
+        Assert.IsTrue(runtime.Controller.Snapshot.BoardingRequestedThisFlight);
+        Assert.IsNull(runtime.Controller.Snapshot.PendingAction);
+        Assert.AreEqual(0, runtime.Effects.MenuChoices.Count);
+    }
+
+    [TestMethod]
     public void ExternalRemoteControlOwnerIsObservedWithoutClaimingIt()
     {
         using var runtime = new TestRuntime();

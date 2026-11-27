@@ -10,6 +10,8 @@ internal sealed class AircraftState
     public string Title { get; set; } = "";
     public bool OnGround { get; set; }
     public double GroundSpeedKnots { get; set; }
+    public double? LatitudeDegrees { get; set; }
+    public double? LongitudeDegrees { get; set; }
     public double? LongitudinalVelocityKnots { get; set; }
     public double MagneticHeadingDegrees { get; set; }
     public bool ForwardTaxiDetected =>
@@ -19,6 +21,10 @@ internal sealed class AircraftState
         && (!LongitudinalVelocityKnots.HasValue
             || LongitudinalVelocityKnots.Value > 0.5);
     public bool BeforeTakeoffHoldEligible { get; set; }
+    public bool FullFlightTaxi { get; set; }
+    public bool FullFlightEcamClear { get; set; }
+    public bool FullFlightTaxiClearance { get; set; }
+    public bool FullFlightHoldingShort { get; set; }
     public bool Engine1Running { get; set; }
     public bool Engine2Running { get; set; }
     public bool Engine1StarterActive { get; set; }
@@ -366,6 +372,36 @@ internal sealed class AircraftState
     public int TransitionAltitudeFeet { get; set; }
     public bool CaptainAltimeterStandard { get; set; }
     public bool FirstOfficerAltimeterStandard { get; set; }
+    public double SeaLevelPressureHpa { get; set; }
+    public double CaptainAltimeterHpa { get; set; }
+    public double FirstOfficerAltimeterHpa { get; set; }
+    public bool A320CaptainFlightDirectorOn { get; set; }
+    public bool A320FirstOfficerFlightDirectorOn { get; set; }
+    public bool DepartureInstrumentGaugesOk { get; set; }
+    public double A320McduSubsystem { get; set; }
+    public double A320McduPage { get; set; }
+    public double A320McduInitMode { get; set; }
+    public double A320McduLoadingSubsystem { get; set; }
+    public double A320TabletOriginFirst { get; set; }
+    public double A320TabletOriginSecond { get; set; }
+    public double A320TabletDestinationFirst { get; set; }
+    public double A320TabletDestinationSecond { get; set; }
+    public double A320PayloadKg { get; set; }
+    public double GsxBoardingState { get; set; }
+    public double GsxBoardedTotal { get; set; }
+    public double GsxPassengerCount { get; set; }
+    public bool GsxBoardingServiceCompleted { get; set; }
+    public bool NativePushbackAvailable { get; set; }
+    public bool NativePushbackAttached { get; set; }
+    public bool NativePushbackWaiting { get; set; }
+    public double GsxDepartureState { get; set; }
+    public bool GsxPushbackFrozen { get; set; }
+    public bool GsxBypassPin { get; set; }
+    public bool A320Engine1MasterOn { get; set; }
+    public bool A320Engine2MasterOn { get; set; }
+    public double FuelOnBoardKg { get; set; }
+    public double A320SimBriefError { get; set; }
+    public bool A320NativeSimBriefInitVerified { get; set; }
     public double IndicatedAirspeedKnots { get; set; }
     public double AutopilotSelectedAirspeedKnots { get; set; }
     public int TakeoffV1SpeedKnots { get; set; }

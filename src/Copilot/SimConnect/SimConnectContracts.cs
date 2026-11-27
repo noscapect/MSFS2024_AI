@@ -18,7 +18,8 @@ internal enum Definition
     FlightCalloutState,
     GsxRemoteControl = 400,
     GsxMenuOpen = 401,
-    GsxMenuChoice = 402
+    GsxMenuChoice = 402,
+    GsxPassengerCount = 403
 }
 
 internal enum Request
@@ -511,6 +512,14 @@ internal enum CopilotEvent
     GearDown,
     RotorBrake,
     SetAutopilotAirspeed,
+    SetAltimeterPressure = 15,
+    ToggleNativePushback = 16,
+    SetPushbackParkingBrake = 17,
+    TaxiSteering = 18,
+    TaxiBrakeLeft = 19,
+    TaxiBrakeRight = 20,
+    TaxiThrottle1 = 21,
+    TaxiThrottle2 = 22,
     GsxExternalSystemSet = 400,
     GsxExternalSystemToggle = 401
 }
@@ -701,6 +710,39 @@ internal struct AircraftData
     public double Pmdg777PrimaryFlightComputersGuard;
     public double Pmdg777FireOverheatTestSwitch;
     public double Pmdg777FirstOfficerOxygenTestSwitch;
+    public double LatitudeDegrees;
+    public double LongitudeDegrees;
+    public double SeaLevelPressureHpa;
+    public double CaptainAltimeterHpa;
+    public double FirstOfficerAltimeterHpa;
+    public double A320CaptainFlightDirector;
+    public double A320FirstOfficerFlightDirector;
+    public double AttitudeGaugeFailure;
+    public double HeadingGaugeFailure;
+    public double AltimeterGaugeFailure;
+    public double A320McduSubsystem;
+    public double A320McduPage;
+    public double A320McduInitMode;
+    public double A320TabletOriginFirst;
+    public double A320TabletOriginSecond;
+    public double A320TabletDestinationFirst;
+    public double A320TabletDestinationSecond;
+    public double A320PayloadKg;
+    public double FuelOnBoardKg;
+    public double A320SimBriefError;
+    public double GsxBoardingState;
+    public double GsxBoardedTotal;
+    public double A320McduLoadingSubsystem;
+    public double GsxPassengerCount;
+    public double GsxBoardingCargoPercent;
+    public double NativePushbackAvailable;
+    public double NativePushbackAttached;
+    public double NativePushbackWaiting;
+    public double GsxDepartureState;
+    public double GsxPushbackFrozen;
+    public double GsxBypassPin;
+    public double A320Engine1Master;
+    public double A320Engine2Master;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]

@@ -1,0 +1,231 @@
+namespace Msfs2024Ai.Copilot.FullFlight;
+
+internal readonly record struct TaxiPosition(double East, double North)
+{
+    public static TaxiPosition operator +(TaxiPosition a, TaxiPosition b) => new(a.East + b.East, a.North + b.North);
+    public static TaxiPosition operator -(TaxiPosition a, TaxiPosition b) => new(a.East - b.East, a.North - b.North);
+    public static TaxiPosition operator *(TaxiPosition a, double scale) => new(a.East * scale, a.North * scale);
+    public double Length => Math.Sqrt(Dot(this));
+    public double Dot(TaxiPosition other) => East * other.East + North * other.North;
+    public double Bearing => Math.Atan2(East, North) * 180 / Math.PI;
+    public static double Turn(double heading, double target) => (target - heading + 540) % 360 - 180;
+    public static double Clamp(double value, double min, double max) => Math.Max(min, Math.Min(value, max));
+    public static TaxiPosition Direction(double heading)
+    {
+        var radians = heading * Math.PI / 180;
+        return new TaxiPosition(Math.Sin(radians), Math.Cos(radians));
+    }
+
+    public double Projection(TaxiPosition from, TaxiPosition to)
+    {
+        var delta = to - from;
+        return Clamp((this - from).Dot(delta) / delta.Dot(delta), 0, 1);
+    }
+}
+
+internal sealed record A320TaxiClearance(string Runway, IReadOnlyList<string> Taxiways);
+internal readonly record struct TaxiNode(TaxiPosition Position, int Type)
+{
+    public bool HoldShort => Type is 2 or 4 or 5 or 6;
+}
+
+internal readonly record struct TaxiEdge(int Start, int End, double Width, string Name, bool Runway, string RunwayId);
+internal readonly record struct TaxiLeg(TaxiPosition Start, TaxiPosition End, double Width)
+{
+    public double Length => (End - Start).Length;
+}
+
+internal readonly record struct TaxiRunway(TaxiPosition Center, double Heading, double Length, double Width, string Primary, string Secondary)
+{
+    public double Distance(TaxiPosition position)
+    {
+        var delta = position - Center;
+        var along = Math.Max(0, Math.Abs(delta.Dot(TaxiPosition.Direction(Heading))) - Length / 2);
+        var across = Math.Max(0, Math.Abs(delta.Dot(TaxiPosition.Direction(Heading + 90))) - Width / 2);
+        return Math.Sqrt(along * along + across * across);
+    }
+
+    public TaxiPosition Threshold(string runway) => Center + TaxiPosition.Direction(Heading) * (runway == Primary ? -Length / 2 : Length / 2);
+}
+
+internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs, TaxiPosition HoldLine)
+{
+    private readonly record struct Step(int From, int Node, int Taxiway);
+
+    public static A320TaxiRoute? Plan(TaxiPosition aircraft, double heading, IReadOnlyDictionary<int, TaxiNode> nodes,
+        IReadOnlyList<TaxiEdge> edges, IReadOnlyList<TaxiRunway> runways, A320TaxiClearance clearance, out string error)
+    {
+        error = "The airport scenery did not supply the cleared runway and named taxiways.";
+        var runway = runways.FirstOrDefault(item => item.Primary == clearance.Runway || item.Secondary == clearance.Runway);
+        if (!(runway.Length > 0) || nodes.Count == 0 || clearance.Taxiways.Count == 0) return null;
+        var threshold = runway.Threshold(clearance.Runway);
+        var holds = new HashSet<int>(nodes.Where(pair => pair.Value.HoldShort
+            && runway.Distance(pair.Value.Position) is > 5 and <= 170
+            && (pair.Value.Position - threshold).Length <= Math.Max(300, runway.Length * 0.30)).Select(pair => pair.Key));
+        if (holds.Count == 0)
+        {
+            error = $"No scenery holding point could be verified near runway {clearance.Runway}.";
+            return null;
+        }
+
+        var usable = edges.Where(edge => !edge.Runway && edge.Width >= 10 && nodes.ContainsKey(edge.Start)
+            && nodes.ContainsKey(edge.End) && edge.Start != edge.End
+            && (nodes[edge.Start].Position - nodes[edge.End].Position).Length > 0.3)
+            .SelectMany(edge => new[] { edge, edge with { Start = edge.End, End = edge.Start } })
+            .Where(edge => !runways.Any(item => IntersectsRunway(nodes[edge.Start].Position, nodes[edge.End].Position, item)))
+            .ToArray();
+        var adjacency = usable.ToLookup(edge => edge.Start);
+        var costs = new Dictionary<Step, double>();
+        var legs = new Dictionary<Step, (Step? Previous, TaxiLeg Leg)>();
+        var joins = new Dictionary<Step, IReadOnlyList<TaxiLeg>>();
+        var queue = new SortedDictionary<double, Queue<Step>>();
+
+        bool Visit(Step next, Step? previous, TaxiLeg leg, double cost)
+        {
+            if (costs.TryGetValue(next, out var existing) && existing <= cost) return false;
+            costs[next] = cost;
+            legs[next] = (previous, leg);
+            if (!queue.TryGetValue(cost, out var ties)) queue[cost] = ties = new Queue<Step>();
+            ties.Enqueue(next);
+            return true;
+        }
+
+        var apron = usable.Where(edge => (nodes[edge.Start].Position - aircraft).Length < 65
+            || (nodes[edge.End].Position - aircraft).Length < 65)
+            .Select(edge => new TaxiLeg(nodes[edge.Start].Position, nodes[edge.End].Position, edge.Width)).ToArray();
+        foreach (var edge in usable)
+        {
+            var index = EnterTaxiway(clearance.Taxiways, -1, edge.Name);
+            if (index < -1) continue;
+            var start = nodes[edge.Start].Position;
+            var end = nodes[edge.End].Position;
+            var fraction = aircraft.Projection(start, end);
+            var joining = start + (end - start) * fraction;
+            var offset = (aircraft - joining).Length;
+            var course = (end - start).Bearing;
+            var key = new Step(edge.Start, edge.End, index);
+            if (offset <= Math.Min(edge.Width / 2 - 3, 10) && (end - joining).Length >= 1
+                && Math.Abs(TaxiPosition.Turn(heading, course)) <= 55)
+            {
+                if (Visit(key, null, new TaxiLeg(joining, end, edge.Width), (end - joining).Length + offset * 6))
+                    joins.Remove(key);
+                continue;
+            }
+            if (offset > 47) continue;
+            foreach (var fractionAhead in new[] { 0.2, 0.45, 0.7, 0.9 }.Where(value => value >= fraction))
+            {
+                var merge = start + (end - start) * fractionAhead;
+                var join = JoinTaxiway(aircraft, heading, merge, course, apron, runways);
+                if (join.Count == 0) continue;
+                if (Visit(key, null, new TaxiLeg(merge, end, edge.Width),
+                    join.Sum(leg => leg.Length) + (end - merge).Length + offset * 2 + 25))
+                    joins[key] = join;
+            }
+        }
+        error = "No connected route from the aircraft to the runway holding point follows the ATC taxiways without crossing a runway.";
+        while (queue.Count > 0)
+        {
+            var first = queue.First();
+            var step = first.Value.Dequeue();
+            if (first.Value.Count == 0) queue.Remove(first.Key);
+            if (costs[step] != first.Key) continue;
+            if (holds.Contains(step.Node))
+            {
+                if (step.Taxiway != clearance.Taxiways.Count - 1) continue;
+                var result = new List<TaxiLeg>();
+                for (Step? cursor = step; cursor is Step reached; cursor = legs[reached].Previous)
+                {
+                    result.Add(legs[reached].Leg);
+                    if (legs[reached].Previous == null && joins.TryGetValue(reached, out var join))
+                        result.AddRange(join.Reverse());
+                }
+                result.Reverse();
+                var hold = nodes[step.Node].Position;
+                if (!TrimToHold(result, 24)) continue;
+                error = "";
+                return new A320TaxiRoute(clearance.Runway, result, hold);
+            }
+            foreach (var edge in adjacency[step.Node])
+            {
+                var next = EnterTaxiway(clearance.Taxiways, step.Taxiway, edge.Name);
+                if (next < -1) continue;
+                var leg = new TaxiLeg(nodes[edge.Start].Position, nodes[edge.End].Position, edge.Width);
+                var turn = Math.Abs(TaxiPosition.Turn((legs[step].Leg.End - legs[step].Leg.Start).Bearing, (leg.End - leg.Start).Bearing));
+                if (turn > 135) continue;
+                Visit(new Step(edge.Start, edge.End, next), step, leg, first.Key + leg.Length + turn * 0.2);
+            }
+        }
+        return null;
+    }
+
+    private static IReadOnlyList<TaxiLeg> JoinTaxiway(TaxiPosition aircraft, double heading, TaxiPosition merge,
+        double course, IReadOnlyList<TaxiLeg> apron, IReadOnlyList<TaxiRunway> runways)
+    {
+        if ((merge - aircraft).Length is < 14 or > 52) return Array.Empty<TaxiLeg>();
+        foreach (var startArm in new[] { 13, 17, 21, 25, 9 })
+        foreach (var endArm in new[] { 13, 17, 21, 9 })
+        {
+            var startHandle = aircraft + TaxiPosition.Direction(heading) * startArm;
+            var endHandle = merge - TaxiPosition.Direction(course) * endArm;
+            var lastSample = aircraft;
+            var lastBearing = heading;
+            var lastLegEnd = aircraft;
+            var legs = new List<TaxiLeg>();
+            for (var index = 1; index <= 30; index++)
+            {
+                var t = index / 30.0;
+                var u = 1 - t;
+                var sample = aircraft * (u * u * u) + startHandle * (3 * u * u * t)
+                    + endHandle * (3 * u * t * t) + merge * (t * t * t);
+                var travel = sample - lastSample;
+                var turn = Math.Abs(TaxiPosition.Turn(lastBearing, travel.Bearing)) * Math.PI / 180;
+                if (travel.Length < 7 * turn || runways.Any(runway => runway.Distance(sample) < 8)
+                    || !apron.Any(leg =>
+                    {
+                        var center = leg.Start + (leg.End - leg.Start) * sample.Projection(leg.Start, leg.End);
+                        return (sample - center).Length <= leg.Width / 2 + 2;
+                    })) break;
+                if ((sample - lastLegEnd).Length >= 4 || index == 30)
+                {
+                    legs.Add(new TaxiLeg(lastLegEnd, sample, 13));
+                    lastLegEnd = sample;
+                }
+                if (index == 30) return legs;
+                lastSample = sample;
+                lastBearing = travel.Bearing;
+            }
+        }
+        return Array.Empty<TaxiLeg>();
+    }
+
+    private static int EnterTaxiway(IReadOnlyList<string> names, int index, string name)
+    {
+        if (string.IsNullOrEmpty(name) || index >= 0 && name == names[index]) return index;
+        return index + 1 < names.Count && name == names[index + 1] ? index + 1 : -2;
+    }
+
+    private static bool IntersectsRunway(TaxiPosition start, TaxiPosition end, TaxiRunway runway)
+    {
+        var length = (end - start).Length;
+        var samples = Math.Max(1, (int)Math.Ceiling(length / 6));
+        for (var index = 0; index <= samples; index++)
+            if (runway.Distance(start + (end - start) * ((double)index / samples)) < 5) return true;
+        return false;
+    }
+
+    private static bool TrimToHold(List<TaxiLeg> legs, double clearance)
+    {
+        while (legs.Count > 0)
+        {
+            var last = legs[legs.Count - 1];
+            if (last.Length > clearance + 0.5)
+            {
+                legs[legs.Count - 1] = last with { End = last.End + (last.Start - last.End) * (clearance / last.Length) };
+                return true;
+            }
+            clearance = Math.Max(0, clearance - last.Length);
+            legs.RemoveAt(legs.Count - 1);
+        }
+        return false;
+    }
+}

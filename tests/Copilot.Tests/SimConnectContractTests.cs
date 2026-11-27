@@ -15,6 +15,7 @@ public sealed class SimConnectContractTests
         Assert.AreEqual(1, (int)Definition.FlightCalloutState);
         Assert.AreEqual(400, (int)Definition.GsxRemoteControl);
         Assert.AreEqual(402, (int)Definition.GsxMenuChoice);
+        Assert.AreEqual(403, (int)Definition.GsxPassengerCount);
 
         Assert.AreEqual(0, (int)Request.AircraftState);
         Assert.AreEqual(500, (int)Request.FlightCalloutState);
@@ -57,7 +58,9 @@ public sealed class SimConnectContractTests
     [TestMethod]
     public void MarshaledDataLayoutsRemainStable()
     {
-        Assert.AreEqual(1552, Marshal.SizeOf<AircraftData>());
+        Assert.AreEqual(1816, Marshal.SizeOf<AircraftData>());
+        Assert.AreEqual(1552, Marshal.OffsetOf<AircraftData>(nameof(AircraftData.LatitudeDegrees)).ToInt32());
+        Assert.AreEqual(1560, Marshal.OffsetOf<AircraftData>(nameof(AircraftData.LongitudeDegrees)).ToInt32());
         Assert.AreEqual(48, Marshal.SizeOf<FlightCalloutData>());
         Assert.AreEqual(8, Marshal.SizeOf<GsxValue>());
         Assert.AreEqual(1024, Marshal.SizeOf<MobiFlightMessage>());

@@ -36,7 +36,7 @@ internal static class GsxPromptPolicy
         }
 
         var title = Normalize(menu.Title);
-        if (!title.Contains("pushback direction"))
+        if (!title.Contains("pushback direction") && !title.Contains("select pushback route"))
         {
             return false;
         }
@@ -48,7 +48,10 @@ internal static class GsxPromptPolicy
                 || choice.Contains("nose right")
                 || choice.Contains("tail left")
                 || choice.Contains("tail right")
-                || choice.Contains("straight pushback"));
+                || choice.Contains("pushback left")
+                || choice.Contains("pushback right")
+                || choice.Contains("straight pushback")
+                || choice.EndsWith(" gsx choice", StringComparison.Ordinal));
     }
 
     public static int? FindAttachPushbackTugConfirmation(GsxMenuSnapshot menu)
@@ -61,12 +64,108 @@ internal static class GsxPromptPolicy
 
         for (var index = 0; index < menu.Choices.Count; index++)
         {
-            if (string.Equals(Normalize(menu.Choices[index]), "yes", StringComparison.Ordinal))
+            if (Normalize(menu.Choices[index]) is "yes" or "yes gsx choice")
             {
                 return index;
             }
         }
 
+        return null;
+    }
+
+    public static int? FindFullFlightBoardingReply(GsxMenuSnapshot menu)
+    {
+        var title = Normalize(menu.Title);
+        var desired = title switch
+        {
+            "do you want to board crew" => "both",
+            "attach pushback tug now" => "no",
+            _ => null
+        };
+        if (desired != null)
+        {
+            for (var index = 0; index < menu.Choices.Count; index++)
+            {
+                var choice = Normalize(menu.Choices[index]);
+                if (choice == desired || choice == $"{desired} gsx choice") return index;
+            }
+            return null;
+        }
+
+        return FindFullFlightDepartureHandler(menu);
+    }
+
+    public static int? FindFullFlightDepartureHandler(GsxMenuSnapshot menu)
+    {
+        if (Normalize(menu.Title) is not ("select handling operator" or "select ground handler" or "select ground handling operator"))
+            return null;
+
+        int? firstOperator = null;
+        for (var index = 0; index < menu.Choices.Count; index++)
+        {
+            var choice = Normalize(menu.Choices[index]);
+            if (choice.Length == 0 || choice is "back" or "cancel" or "exit" or "next page"
+                or "previous page" or "more options") continue;
+            if (choice.EndsWith(" gsx choice", StringComparison.Ordinal)) return index;
+            firstOperator ??= index;
+        }
+        return firstOperator;
+    }
+
+    public static bool IsStraightPushback(string choice) =>
+        Normalize(choice).Contains("straight pushback");
+
+    public static int? FindFullFlightPushbackRoute(GsxMenuSnapshot menu)
+    {
+        if (!IsPushbackDirectionMenu(menu)) return null;
+        int? fixedRoute = null;
+        int? straightRoute = null;
+        for (var index = 0; index < menu.Choices.Count; index++)
+        {
+            var choice = Normalize(menu.Choices[index]);
+            if (choice.Contains("quickedit") || choice.Contains("quick edit") || choice.Contains("pull")
+                || choice.Contains("customize") || choice.Contains("cancel") || choice.Contains("no pushback"))
+                continue;
+            if (IsStraightPushback(choice))
+                straightRoute ??= index;
+            else if (choice.EndsWith(" gsx choice", StringComparison.Ordinal))
+                return index;
+            else if (choice.Contains("nose left") || choice.Contains("nose right")
+                || choice.Contains("tail left") || choice.Contains("tail right")
+                || choice.Contains("pushback left") || choice.Contains("pushback right"))
+                fixedRoute ??= index;
+        }
+        return fixedRoute ?? straightRoute;
+    }
+
+    public static int? FindFullFlightStopPushback(GsxMenuSnapshot menu)
+    {
+        for (var index = 0; index < menu.Choices.Count; index++)
+            if (Normalize(menu.Choices[index]) is "stop pushback" or "stop pushback here"
+                or "stop here and complete pushback procedure")
+                return index;
+        return null;
+    }
+
+    public static bool RequestsParkingBrakeRelease(string status) =>
+        Normalize(status).Replace(" your ", " ").Replace(" the ", " ").Contains("release parking brake");
+
+    public static bool RequestsParkingBrakeSet(string status) =>
+        Normalize(status).Replace(" your ", " ").Replace(" the ", " ").Contains("set parking brake");
+
+    public static bool DefersEngineStartUntilPushbackEnds(string status)
+    {
+        var text = Normalize(status);
+        return text.Contains("for engine start until pushback completed") && text.Contains("brakes set");
+    }
+
+    public static int? FindFullFlightDeicingReply(GsxMenuSnapshot menu)
+    {
+        if (Normalize(menu.Title) != "ice warning do you request the de icing treatment") return null;
+        for (var index = 0; index < menu.Choices.Count; index++)
+            if (Normalize(menu.Choices[index]) is "no gsx choice" or "yes gsx choice"
+                or "no gsx default choice" or "yes gsx default choice")
+                return index;
         return null;
     }
 
@@ -91,12 +190,27 @@ internal static class GsxPromptPolicy
         return null;
     }
 
+    public static int? FindPushbackDirectionAction(GsxMenuSnapshot menu)
+    {
+        if (Normalize(menu.Title) != "interrupt pushback") return null;
+        for (var index = 0; index < menu.Choices.Count; index++)
+            if (Normalize(menu.Choices[index]) == "select pushback direction") return index;
+        return null;
+    }
+
     public static bool RequiresGoodEngineStartMenu(IReadOnlyList<string> statusLines)
     {
         var status = string.Join(" ", statusLines).ToLowerInvariant();
         return status.Contains("good engine start")
                && (status.Contains("waiting") || status.Contains("confirm"));
     }
+
+    public static bool ConfirmsGroundCrewClear(string status) =>
+        Normalize(status) is "gsx left is clear right is clear" or "left is clear right is clear";
+
+    public static bool IsWaitingForEngineStart(GsxMenuSnapshot menu) =>
+        Normalize(menu.Title) == "interrupt pushback"
+        && menu.Choices.Any(choice => Normalize(choice) == "engines not started call you back later");
 
     public static int? FindGoodEngineStartConfirmation(GsxMenuSnapshot menu)
     {

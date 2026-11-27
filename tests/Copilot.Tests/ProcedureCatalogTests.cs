@@ -449,7 +449,7 @@ public sealed class ProcedureCatalogTests
         Assert.AreEqual(ProcedureStepKind.AutomaticAction, runwayTurnoffOff.Step.Kind);
         Assert.AreEqual(CrewRole.FirstOfficer, runwayTurnoffOff.Step.AssignedRole);
         Assert.AreEqual(
-            title.Contains("A330", StringComparison.OrdinalIgnoreCase)
+            title.IndexOf("A330", StringComparison.OrdinalIgnoreCase) >= 0
                 ? "a330 runway-turnoff off"
                 : "runway-turnoff off",
             runwayTurnoffOff.Step.Command);
@@ -540,7 +540,7 @@ public sealed class ProcedureCatalogTests
         Assert.IsTrue(aboveTenThousand.IsComplete(off));
         Assert.IsFalse(aboveTenThousand.IsComplete(on));
         Assert.AreEqual("a330 landing-lights off", afterLanding.Command);
-        Assert.IsFalse(afterLanding.Label.Contains("RETRACT", StringComparison.Ordinal));
+        Assert.IsTrue(afterLanding.Label.IndexOf("RETRACT", StringComparison.Ordinal) < 0);
     }
 
     [TestMethod]

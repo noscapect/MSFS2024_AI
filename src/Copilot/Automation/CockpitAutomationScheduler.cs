@@ -110,10 +110,15 @@ internal sealed class CockpitAutomationScheduler : IDisposable
     {
         var generation = AdvanceGeneration();
         CancelDelayedActions();
+        DiscardQueuedCommands();
+        return generation;
+    }
+
+    public void DiscardQueuedCommands()
+    {
         while (_commands.TryDequeue(out _))
         {
         }
-        return generation;
     }
 
     public void CancelDelayedActions()

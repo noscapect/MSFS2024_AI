@@ -173,7 +173,7 @@ internal static class A320ProcedureLibrary
                 Manual("captain-displays", "PFD and ND checked", "Captain: verify the PFD and ND are aligning with no unexpected errors, then confirm.", CrewRole.Captain),
                 Manual("captain-parking-brake", "Parking brake ON with pressure indicated", "Captain: verify the parking brake is ON and brake pressure is indicated.", CrewRole.Captain, state => state.ParkingBrakeSet),
                 Manual("mcdu-data", "MCDU DATA checked", "Captain: check aircraft database validity on the MCDU DATA page, then confirm.", CrewRole.Captain),
-                Manual("mcdu-init-a", "MCDU INIT A complete", "Captain: enter FROM/TO, flight number, cost index and cruise altitude, then confirm.", CrewRole.Captain),
+                Manual("mcdu-init-a", "MCDU INIT A complete", "Captain: enter FROM/TO, flight number, cost index and cruise altitude, then confirm.", CrewRole.Captain, state => state.A320NativeSimBriefInitVerified),
                 Manual("mcdu-flight-plan", "MCDU flight plan complete", "Captain: enter the SID, route and STAR, then confirm.", CrewRole.Captain),
                 Manual("mcdu-rad-nav", "MCDU RAD NAV checked", "Captain: verify navigation radios are auto-tuned, then confirm.", CrewRole.Captain),
                 Manual("mcdu-init-b", "MCDU INIT B complete", "Captain: enter zero fuel weight and block fuel, then confirm.", CrewRole.Captain),
@@ -198,7 +198,7 @@ internal static class A320ProcedureLibrary
             {
                 Observe("stationary", "Aircraft stationary with parking brake set", state => state.OnGround && state.GroundSpeedKnots <= 0.5 && state.ParkingBrakeSet),
                 Manual("captain-apu-master", "APU MASTER ON", "Captain: press APU MASTER ON.", CrewRole.Captain, state => state.ApuMasterSwitchOn),
-                Manual("captain-apu-start", "APU START selected after 3 seconds", "Captain: wait at least 3 seconds after APU MASTER, then press APU START.", CrewRole.Captain, state => state.ApuStartButtonOn),
+                Manual("captain-apu-start", "APU START selected after 3 seconds", "Captain: wait at least 3 seconds after APU MASTER, then press APU START.", CrewRole.Captain, state => state.ApuStartButtonOn || state.ApuAvailable),
                 Observe("apu-available", "APU AVAIL", state => state.ApuAvailable, CrewRole.Captain),
                 Manual("captain-apu-bleed", "APU BLEED ON", "Captain: once APU AVAIL is shown, turn APU BLEED ON.", CrewRole.Captain, state => state.ApuBleedOn),
                 Manual("captain-external-power-off", "External power disconnected", "Captain: disconnect external power after APU power is established.", CrewRole.Captain, state => !state.ExternalPowerOn),
@@ -238,7 +238,7 @@ internal static class A320ProcedureLibrary
                 Observe(
                     "fo-engine-two-starter",
                     "Engine 2 — Starter Valve Open",
-                    state => state.Engine2StarterActive,
+                    state => state.Engine2StarterActive || state.IsA320NeoV2 && state.Engine2StartStabilized,
                     recoveryComplete: state => state.Engine2StartStabilized),
                 Observe(
                     "fo-engine-two-fuel",
@@ -250,7 +250,7 @@ internal static class A320ProcedureLibrary
                 Observe(
                     "fo-engine-one-starter",
                     "Engine 1 — Starter Valve Open",
-                    state => state.Engine1StarterActive,
+                    state => state.Engine1StarterActive || state.IsA320NeoV2 && state.Engine1StartStabilized,
                     recoveryComplete: state => state.Engine1StartStabilized),
                 Observe(
                     "fo-engine-one-fuel",
@@ -293,12 +293,14 @@ internal static class A320ProcedureLibrary
                     state => state.NoseLightSelectorPosition.HasValue
                              && Math.Abs(state.NoseLightSelectorPosition.Value - 1) < 0.1,
                     "nose-light taxi"),
-                Manual("fo-ecam", "ECAM checked", "First Officer: check for remaining memos or system warnings, then confirm.", CrewRole.FirstOfficer),
-                Manual("fo-taxi-clearance", "Taxi clearance received", "First Officer: press Confirm now to request taxi clearance through SayIntentions.", CrewRole.FirstOfficer, state => !state.SayIntentionsAtcActive),
+                Manual("fo-ecam", "ECAM checked", "First Officer: check for remaining memos or system warnings, then confirm.",
+                    CrewRole.FirstOfficer, state => state.FullFlightTaxi && state.FullFlightEcamClear),
+                Manual("fo-taxi-clearance", "Taxi clearance received", "First Officer: press Confirm now to request taxi clearance through SayIntentions.",
+                    CrewRole.FirstOfficer, state => state.FullFlightTaxi ? state.FullFlightTaxiClearance : !state.SayIntentionsAtcActive),
                 Observe(
                     "captain-taxi",
                     "Captain commenced taxi",
-                    state => state.ForwardTaxiDetected,
+                    state => state.FullFlightTaxi ? state.FullFlightHoldingShort : state.ForwardTaxiDetected,
                     CrewRole.FirstOfficer)
             });
 

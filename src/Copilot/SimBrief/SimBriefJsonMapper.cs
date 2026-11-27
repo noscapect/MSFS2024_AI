@@ -31,7 +31,7 @@ internal static class SimBriefJsonMapper
         var result = new ImportedFlightPlan
         {
             ImportedUtc = importedUtc,
-            GeneratedUtc = UnixDate(root, "params", "time_generated"),
+            GeneratedUtc = Timestamp(root, "params", "time_generated"),
             Airac = Text(root, "params", "airac"),
             Units = Text(root, "params", "units"),
             FlightNumber = CombineFlightNumber(
@@ -40,6 +40,8 @@ internal static class SimBriefJsonMapper
             AircraftIcao = Text(root, "aircraft", "icaocode").ToUpperInvariant(),
             AircraftRegistration = Text(root, "aircraft", "reg"),
             OriginIcao = Text(root, "origin", "icao_code").ToUpperInvariant(),
+            OriginLatitudeDegrees = Number(root, "origin", "pos_lat"),
+            OriginLongitudeDegrees = Number(root, "origin", "pos_long"),
             DestinationIcao = Text(root, "destination", "icao_code").ToUpperInvariant(),
             AlternateIcao = Text(root, "alternate", "icao_code").ToUpperInvariant(),
             OriginRunway = Text(root, "origin", "plan_rwy").ToUpperInvariant(),
@@ -158,7 +160,7 @@ internal static class SimBriefJsonMapper
 
     private static double? Number(IDictionary<string, object> root, params string[] path)
     {
-        var value = Text(root, path).Replace(",", "");
+        var value = Convert.ToString(Value(root, path), CultureInfo.InvariantCulture)?.Replace(",", "");
         return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
             ? parsed
             : null;
@@ -173,11 +175,14 @@ internal static class SimBriefJsonMapper
                || value.Equals("true", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static DateTime? UnixDate(IDictionary<string, object> root, params string[] path)
+    private static DateTime? Timestamp(IDictionary<string, object> root, params string[] path)
     {
         var value = Text(root, path);
-        return long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
-            ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
+        if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds))
+            return DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
+        return DateTimeOffset.TryParseExact(value, "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var timestamp)
+            ? timestamp.UtcDateTime
             : null;
     }
 

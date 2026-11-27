@@ -1,0 +1,75 @@
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
+using Msfs2024Ai.Copilot.FullFlight;
+
+namespace Copilot.Tests;
+
+[TestClass]
+public sealed class A320TaxiTests
+{
+    [TestMethod]
+    public void TaxiSteeringMapsToTheA320NoseWheelDirection()
+    {
+        Assert.AreEqual(5734, A320TaxiController.SteeringAxis(-0.35));
+        Assert.AreEqual(-5734, A320TaxiController.SteeringAxis(0.35));
+        Assert.AreEqual(0, A320TaxiController.SteeringAxis(0));
+    }
+
+    [TestMethod]
+    public void TaxiThrottleUsesBothCalibratedIdleDetentsAndLimitsPositiveTravel()
+    {
+        var throttle = A320TaxiThrottle.Parse(new[]
+        {
+            "[axis_1]", "idle_min = -0.55", "idle_max = -0.45", "climb_min = -0.05",
+            "[axis_2]", "idle_min = -0.61", "idle_max = -0.51", "climb_min = -0.09"
+        });
+        Assert.IsNotNull(throttle);
+        var idle = throttle!.Commands(0);
+        Assert.AreEqual((-8192, -9174), idle);
+        var taxi = throttle.Commands(A320TaxiThrottle.MaximumTaxiDemand);
+        Assert.IsTrue(taxi.First > idle.First && taxi.First < -4500);
+        Assert.IsTrue(taxi.Second > idle.Second && taxi.Second < -4500);
+        Assert.AreEqual(idle, throttle.Commands(1));
+        Assert.IsNull(A320TaxiThrottle.Parse(new[] { "[axis_1]", "idle_min=-0.55", "idle_max=-0.45", "climb_min=0" }));
+    }
+
+    [TestMethod]
+    public void ReadsNamedHoldShortClearanceAndRejectsRunwayCrossing()
+    {
+        var clearance = A320TabletLoading.ParseDepartureTaxiClearance(
+            "KLM 1701, taxi to and hold short of runway 07R via taxiway IN4 IN5 IN8 IN9 IN10 Z. Contact tower when ready.");
+        Assert.AreEqual("07R", clearance?.Runway);
+        CollectionAssert.AreEqual(new[] { "IN4", "IN5", "IN8", "IN9", "IN10", "Z" }, clearance!.Taxiways.ToArray());
+        Assert.IsNull(A320TabletLoading.ParseDepartureTaxiClearance(
+            "Taxi to and hold short of runway 07R via taxiway A B. Cross runway 01."));
+        Assert.AreEqual(6000, A320TabletLoading.ParseInitialIfrAltitude(
+            "KLM 1701, is cleared to Schiphol. Climb via SID maintain 6,000 ft. Expect 15,000 ft ten minutes after departure."));
+    }
+
+    [TestMethod]
+    public void UsesClearedTaxiwaysAndStopsBeforeTheHoldLine()
+    {
+        var nodes = new Dictionary<int, TaxiNode>
+        {
+            [0] = new(new TaxiPosition(0, 0), 1),
+            [1] = new(new TaxiPosition(0, 100), 1),
+            [2] = new(new TaxiPosition(0, 200), 2)
+        };
+        var edges = new[] { new TaxiEdge(0, 1, 25, "A", false, ""), new TaxiEdge(1, 2, 25, "B", false, "") };
+        var runway = new TaxiRunway(new TaxiPosition(500, 300), 90, 1000, 45, "09", "27");
+        var route = A320TaxiRoute.Plan(new TaxiPosition(0, 5), 0, nodes, edges, new[] { runway },
+            new A320TaxiClearance("09", new[] { "A", "B" }), out _);
+        Assert.IsNotNull(route);
+        Assert.AreEqual(176.0, route!.Legs.Last().End.North, 0.01);
+        Assert.IsNull(A320TaxiRoute.Plan(new TaxiPosition(0, 5), 0, nodes, edges, new[] { runway },
+            new A320TaxiClearance("09", new[] { "A", "C" }), out _));
+        var driver = new A320TaxiController(route);
+        var now = DateTime.UtcNow;
+        Assert.IsTrue(driver.Update(new TaxiPosition(0, 5), 0, 0, 0, now).Throttle > 0);
+        Assert.IsFalse(driver.Update(new TaxiPosition(0, 100), 0, 5, 5, now).AtHold);
+        var stop = driver.Update(new TaxiPosition(0, 174), 0, 0.2, 0.2, now);
+        Assert.IsTrue(stop.AtHold);
+        Assert.AreEqual(1.0, stop.Brake);
+        Assert.IsNotNull(driver.Update(new TaxiPosition(20, 175), 0, 2, 2, now).Error);
+    }
+}

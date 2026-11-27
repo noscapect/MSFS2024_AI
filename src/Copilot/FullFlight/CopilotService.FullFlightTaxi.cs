@@ -6,6 +6,7 @@ using Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 using Msfs2024Ai.Copilot.Diagnostics;
 using Msfs2024Ai.Copilot.FullFlight;
 using Msfs2024Ai.Copilot.Procedures;
+using Msfs2024Ai.Copilot.Settings;
 using Msfs2024Ai.Copilot.SimBrief;
 
 namespace Msfs2024Ai.Copilot;
@@ -20,8 +21,10 @@ internal sealed partial class CopilotService
         public readonly DateTime Started = DateTime.UtcNow;
         public DateTime LastSensor, LastCommand, StartedAxisCheck, StartedMoving, StopRequested;
         public DateTime? StationaryDemandStarted;
+        public double LastThrottleDemand;
         public A320TaxiFacilities.Sensors Sensors;
         public A320TaxiClearance? Clearance;
+        public A320TaxiRoute? Route;
         public A320TaxiController? Controller;
         public bool ClearanceRequested, AxisVerified, LeftSteeringVerified, WheelBrakesReleased,
             HoldingShort, ThrottleControlled, MovementVerified;
@@ -69,16 +72,7 @@ internal sealed partial class CopilotService
         _fullFlight.Stop(taxi.Status);
         try
         {
-            if (!ReferenceEquals(_taxiRegistration, connection))
-            {
-                A320TaxiFacilities.Register(connection);
-                connection.MapClientEventToSimEvent(CopilotEvent.TaxiSteering, "AXIS_STEERING_SET");
-                connection.MapClientEventToSimEvent(CopilotEvent.TaxiBrakeLeft, "AXIS_LEFT_BRAKE_SET");
-                connection.MapClientEventToSimEvent(CopilotEvent.TaxiBrakeRight, "AXIS_RIGHT_BRAKE_SET");
-                connection.MapClientEventToSimEvent(CopilotEvent.TaxiThrottle1, "AXIS_THROTTLE1_SET");
-                connection.MapClientEventToSimEvent(CopilotEvent.TaxiThrottle2, "AXIS_THROTTLE2_SET");
-                _taxiRegistration = connection;
-            }
+            EnsureFullFlightGroundControls(connection);
             taxi.Facilities.Request(connection, plan.OriginIcao);
             A320TaxiFacilities.SetSensorUpdates(connection, enabled: true);
             state.FullFlightTaxi = true;
@@ -92,6 +86,19 @@ internal sealed partial class CopilotService
         }
     }
 
+    private void EnsureFullFlightGroundControls(SimConnect connection)
+    {
+        if (ReferenceEquals(_taxiRegistration, connection)) return;
+        A320TaxiFacilities.Register(connection);
+        connection.MapClientEventToSimEvent(CopilotEvent.TaxiSteering, "AXIS_STEERING_SET");
+        connection.MapClientEventToSimEvent(CopilotEvent.TaxiBrakeLeft, "AXIS_LEFT_BRAKE_SET");
+        connection.MapClientEventToSimEvent(CopilotEvent.TaxiBrakeRight, "AXIS_RIGHT_BRAKE_SET");
+        // The A320 V2 responds to the EX1 axis events when the legacy events leave the levers idle.
+        connection.MapClientEventToSimEvent(CopilotEvent.TaxiThrottle1, "THROTTLE1_AXIS_SET_EX1");
+        connection.MapClientEventToSimEvent(CopilotEvent.TaxiThrottle2, "THROTTLE2_AXIS_SET_EX1");
+        _taxiRegistration = connection;
+    }
+
     private void AdvanceFullFlightTaxi(AircraftState state, DateTime now)
     {
         if (_fullFlightTaxi is not { } taxi) return;
@@ -103,7 +110,9 @@ internal sealed partial class CopilotService
 
         if (taxi.HoldingShort && _procedureRunner.Status == ProcedureStatus.Completed)
         {
+            var departurePlan = _fullFlight.Plan!;
             EndFullFlightTaxi($"Flow 5 complete. Holding short of runway {taxi.Clearance!.Runway} with the parking brake set.", abort: false);
+            BeginFullFlightTakeoff(departurePlan, taxi.Facilities, taxi.Route!.HoldLine);
             return;
         }
         if (!CanOwnTaxi(state) || now - taxi.Started > TimeSpan.FromMinutes(25)
@@ -129,15 +138,45 @@ internal sealed partial class CopilotService
                 RequestFullFlightTaxiStop(taxi, "MSFS did not provide the departure airport taxiway data.");
             return;
         }
-        var route = taxi.Facilities.Plan(taxi.Sensors, taxi.Clearance, out var error);
+        var plan = _fullFlight.Plan!;
+        var taxiways = string.Join(" ", taxi.Clearance.Taxiways);
+        var start = taxi.Sensors;
+        var saved = _procedureSession.DepartureTaxi;
+        var resume = saved != null && saved.PlanGeneratedUtc == plan.GeneratedUtc
+            && saved.Airport == plan.OriginIcao && saved.Runway == taxi.Clearance.Runway && saved.Taxiways == taxiways
+            && saved.StartLatitude is >= -90 and <= 90 && saved.StartLongitude is >= -180 and <= 180
+            && saved.StartHeading is >= 0 and <= 360;
+        if (resume)
+        {
+            start.Latitude = saved!.StartLatitude;
+            start.Longitude = saved.StartLongitude;
+            start.TrueHeading = saved.StartHeading;
+        }
+        var route = taxi.Facilities.Plan(start, taxi.Clearance, out var error);
+        if (resume && route != null)
+        {
+            route = route.RemainingFrom(taxi.Facilities.Project(taxi.Sensors.Latitude, taxi.Sensors.Longitude),
+                taxi.Sensors.TrueHeading);
+            if (route == null) error = "Could not match the aircraft position and heading to the saved taxi route.";
+        }
         if (route == null)
         {
             RequestFullFlightTaxiStop(taxi, error);
             return;
         }
+        taxi.Route = route;
         taxi.Controller = new A320TaxiController(route);
+        if (!resume && plan.GeneratedUtc is DateTime generated)
+        {
+            _procedureSession.DepartureTaxi = new DepartureTaxiCheckpoint
+            {
+                PlanGeneratedUtc = generated, Airport = plan.OriginIcao, Runway = taxi.Clearance.Runway, Taxiways = taxiways,
+                StartLatitude = start.Latitude, StartLongitude = start.Longitude, StartHeading = start.TrueHeading
+            };
+            SaveProcedureSession();
+        }
         taxi.Status = $"Runway {route.Runway} cleared. Checking steering and toe brakes before moving.";
-        AppendDashboardLog($"Full Flight verified {route.Legs.Count} taxi segments to runway {route.Runway}. ATC route {string.Join(" ", taxi.Clearance.Taxiways)}.");
+        AppendDashboardLog($"Full Flight verified {route.Legs.Count}{(resume ? " remaining" : "")} taxi segments to runway {route.Runway}. ATC route {taxiways}.");
     }
 
     private async Task GetFullFlightTaxiClearanceAsync(FullFlightTaxi taxi, ImportedFlightPlan plan)
@@ -257,6 +296,9 @@ internal sealed partial class CopilotService
                 sensors.TrueHeading, Math.Abs(sensors.GroundSpeed), sensors.ForwardSpeed, now);
             if (control.Error != null)
             {
+                AppLog.Write($"Taxi controller stopped at {sensors.GroundSpeed:F1} kt with thrust demand {taxi.LastThrottleDemand:F3}, "
+                    + $"levers {sensors.Throttle1:F1}/{sensors.Throttle2:F1}%, N1 {sensors.N1First:F1}/{sensors.N1Second:F1}%, "
+                    + $"and toe brakes {sensors.LeftBrake:P0}/{sensors.RightBrake:P0}. {control.Error}");
                 RequestFullFlightTaxiStop(taxi, control.Error);
                 return;
             }
@@ -266,12 +308,13 @@ internal sealed partial class CopilotService
                 return;
             }
             SendTaxiGroundControls(control.Steering, control.Brake);
-            var demand = sensors.ParkingBrake == 0 && control.Brake == 0 ? control.Throttle : 0;
-            if (demand > 0 && sensors.GroundSpeed < 1)
+            var demand = sensors.ParkingBrake == 0 && control.Brake == 0
+                && sensors.LeftBrake <= 0.1 && sensors.RightBrake <= 0.1 ? control.Throttle : 0;
+            if (demand > 0 && (sensors.GroundSpeed < 1 || taxi.StationaryDemandStarted.HasValue && sensors.GroundSpeed < 2.5))
             {
                 taxi.StationaryDemandStarted ??= now;
                 var elapsed = (now - taxi.StationaryDemandStarted.Value).TotalSeconds;
-                demand = A320TaxiThrottle.MaximumTaxiDemand * TaxiPosition.Clamp((elapsed - 2) / 5, 0, 1);
+                demand = A320TaxiThrottle.MaximumTaxiDemand * TaxiPosition.Clamp(elapsed / 5, 0, 1);
             }
             else taxi.StationaryDemandStarted = null;
             if (demand > 0 || taxi.ThrottleControlled)
@@ -301,16 +344,22 @@ internal sealed partial class CopilotService
 
     private void SendTaxiGroundControls(double steering, double brake)
     {
+        SendTaxiBrakes(brake);
+        SendFullFlightPushbackEvent(CopilotEvent.TaxiSteering, unchecked((uint)A320TaxiController.SteeringAxis(steering)));
+    }
+
+    private void SendTaxiBrakes(double brake)
+    {
         var brakeAxis = brake <= 0 ? -16383 : brake >= 1 ? 16383
             : brake <= 0.27 ? -16383 + (int)(16383 * brake / 0.27) : (int)(16383 * (brake - 0.27) / 0.73);
         SendFullFlightPushbackEvent(CopilotEvent.TaxiBrakeLeft, unchecked((uint)brakeAxis));
         SendFullFlightPushbackEvent(CopilotEvent.TaxiBrakeRight, unchecked((uint)brakeAxis));
-        SendFullFlightPushbackEvent(CopilotEvent.TaxiSteering, unchecked((uint)A320TaxiController.SteeringAxis(steering)));
     }
 
     private void SendTaxiThrottle(FullFlightTaxi taxi, double demand)
     {
         var (first, second) = taxi.Throttle.Commands(demand);
+        taxi.LastThrottleDemand = demand;
         taxi.ThrottleControlled = true;
         SendFullFlightPushbackEvent(CopilotEvent.TaxiThrottle1, unchecked((uint)first));
         SendFullFlightPushbackEvent(CopilotEvent.TaxiThrottle2, unchecked((uint)second));
@@ -336,6 +385,11 @@ internal sealed partial class CopilotService
         {
             _automation.DiscardQueuedCommands();
             _procedureRunner.Pause();
+        }
+        else if (!abort)
+        {
+            _procedureSession.DepartureTaxi = null;
+            SaveProcedureSession();
         }
         _fullFlight.Stop(activity);
         AppendDashboardLog(activity);

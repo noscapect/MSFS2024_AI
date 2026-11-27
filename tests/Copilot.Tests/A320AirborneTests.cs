@@ -1,0 +1,156 @@
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
+using Msfs2024Ai.Copilot.FullFlight;
+using Msfs2024Ai.Copilot.Procedures;
+
+namespace Copilot.Tests;
+
+[TestClass]
+public sealed class A320AirborneTests
+{
+    [TestMethod]
+    public void FullFlightUsesRegularChecklistIdentifiersWithAutomaticVerification()
+    {
+        var fullFlight = new[] { A320AirborneFlows.BeforeTakeoff, A320AirborneFlows.TakeoffAndClimb, A320AirborneFlows.Cruise };
+        foreach (var flow in fullFlight)
+        {
+            var regular = A320AirborneFlows.RegularFlow(flow)!;
+            Assert.AreEqual(regular.Id, flow.Id);
+            CollectionAssert.AreEqual(regular.Steps.Select(step => step.Id).ToArray(), flow.Steps.Select(step => step.Id).ToArray());
+            Assert.IsTrue(flow.IsFullyAutomated);
+        }
+        Assert.IsTrue(A320ProcedureLibrary.BeforeTakeoff.ManualStepCount > 0);
+    }
+
+    [DataTestMethod]
+    [DataRow("KLM 1791, runway 07 Right, cleared for takeoff.", "07R")]
+    [DataRow("KLM 1791, cleared for takeoff runway 7R.", "07R")]
+    [DataRow("KLM 1791, runway 07R, line up and wait.", null)]
+    [DataRow("KLM 1791, hold short runway 07R.", null)]
+    [DataRow("KLM 1791, cancel takeoff clearance runway 07R.", null)]
+    public void RecognizesOnlyPositiveTakeoffClearance(string message, string? runway) =>
+        Assert.AreEqual(runway, A320TabletLoading.ReadTakeoffRunway(message));
+
+    [TestMethod]
+    public void RecoversOnlyAnAcknowledgedCurrentTakeoffClearanceForThisAircraft()
+    {
+        var own = A320TabletLoading.AtcCallsignPattern("KLM 1701|1701|PH-AKA");
+        var history = new List<A320TabletLoading.RadioMessage>
+        {
+            new() { text = "KLM 1701 , taxi to and hold short of runway 07R using taxiway Z." },
+            new() { text = "KLM 1701 , QNH 1024 . Cleared for takeoff runway 07R." },
+            new() { text = "Cleared for takeoff runway 07R, Air Algerie 2063 .", outgoing = true }
+        };
+        Assert.IsNull(A320TabletLoading.CurrentAcknowledgedTakeoff(history, own));
+        history.Add(new() { text = "Cleared for takeoff runway 07R, KLM 1701 .", outgoing = true });
+        Assert.AreEqual("07R", A320TabletLoading.CurrentAcknowledgedTakeoff(history, own));
+        history.Add(new() { text = "KLM 1701, cancel takeoff clearance, hold position." });
+        Assert.IsNull(A320TabletLoading.CurrentAcknowledgedTakeoff(history, own));
+    }
+
+    [DataTestMethod]
+    [DataRow("KLM 1791, climb and maintain 6,000 feet.", 6000)]
+    [DataRow("KLM 1791, climb and maintain flight level 140.", 14000)]
+    [DataRow("KLM 1791, climb to FL320.", 32000)]
+    [DataRow("KLM 1791, expect flight level 320 in ten minutes.", 0)]
+    public void ParsesClearanceWithoutTreatingAnExpectedLevelAsAuthority(string message, int altitude) =>
+        Assert.AreEqual(altitude, A320TabletLoading.ReadClimbAltitude(message) ?? 0);
+
+    [TestMethod]
+    public void CanLineUpFromAStopBeforeMultipleShortHoldingPointSegments()
+    {
+        var runway = new TaxiRunway(new TaxiPosition(1500, 0), 90, 3000, 45, "09", "27");
+        var aircraft = new TaxiPosition(50, -77);
+        var hold = new TaxiPosition(50, -50);
+        var nodes = new Dictionary<int, TaxiNode>
+        {
+            [0] = new(new TaxiPosition(50, -100), 1),
+            [1] = new(new TaxiPosition(50, -58), 1),
+            [2] = new(hold, 2),
+            [3] = new(new TaxiPosition(50, 0), 1),
+            [4] = new(new TaxiPosition(500, 0), 1)
+        };
+        var edges = new[]
+        {
+            new TaxiEdge(0, 1, 23, "A", false, ""),
+            new TaxiEdge(1, 2, 23, "A", false, ""),
+            new TaxiEdge(2, 3, 23, "A", false, ""),
+            new TaxiEdge(3, 4, 45, "", true, "09")
+        };
+        var entry = A320RunwayEntry.Plan(aircraft, 0, "09", nodes, edges, new[] { runway }, hold);
+        Assert.IsNotNull(entry);
+        var end = entry!.Route!.Legs.Last();
+        Assert.AreEqual(0, entry.CrossTrack(end.End), 0.001);
+        Assert.AreEqual(90, (end.End - end.Start).Bearing, 0.001);
+        Assert.IsNull(A320RunwayEntry.Plan(aircraft, 180, "09", nodes, edges, new[] { runway }, hold));
+        Assert.IsNull(A320RunwayEntry.Plan(aircraft, 0, "27", nodes, edges, new[] { runway }, hold));
+        Assert.IsNull(A320RunwayEntry.Plan(aircraft, 0, "09", nodes, edges.Take(2).ToArray(), new[] { runway }, hold));
+    }
+
+    [TestMethod]
+    public void RollRequestsCorrectionTowardCenterlineAndTransfersOnlyOnce()
+    {
+        var low = A320TakeoffTracking.Update(1, -2, 1, 0.4, 20, 44, false, false);
+        Assert.IsTrue(low.Demand < 0);
+        Assert.IsFalse(low.UseRudder);
+        var fast = A320TakeoffTracking.Update(-1, 2, -1, -0.4, 37, 44, false, false);
+        Assert.IsTrue(fast.Demand > 0);
+        Assert.IsTrue(fast.UseRudder);
+        Assert.IsTrue(A320TakeoffTracking.Update(0, 0, 0, 0, 35, 44, false, true).UseRudder);
+    }
+
+    [TestMethod]
+    public void RudderUsesTheVerifiedA320PolarityAndRequiresSurfaceTravel()
+    {
+        Assert.AreEqual(-0.2, A320TakeoffTracking.RudderAxisDemand(0.2));
+        Assert.AreEqual(0.2, A320TakeoffTracking.RudderAxisDemand(-0.2));
+        Assert.IsTrue(A320TakeoffTracking.RudderVerified(1, 0.20, 0.087));
+        Assert.IsTrue(A320TakeoffTracking.RudderVerified(-1, -0.20, -0.087));
+        Assert.IsFalse(A320TakeoffTracking.RudderVerified(1, -0.20, -0.087));
+        Assert.IsFalse(A320TakeoffTracking.RudderVerified(1, 0.20, 0));
+        Assert.IsTrue(A320TakeoffTracking.RudderVerified(0, 0, 0));
+    }
+
+    [TestMethod]
+    public void ElevatorMapsNoseUpToNegativeAxisAndPreservesNeutral()
+    {
+        Assert.AreEqual(-0.48, A320TakeoffTracking.ElevatorAxisDemand(0.48));
+        Assert.AreEqual(0.28, A320TakeoffTracking.ElevatorAxisDemand(-0.28));
+        Assert.AreEqual(0d, A320TakeoffTracking.ElevatorAxisDemand(0));
+    }
+
+    [TestMethod]
+    public void RejectsLateralDriftBeforeReachingTheRunwayEdge()
+    {
+        var early = A320TakeoffTracking.Update(0.6, -3, 0.8, 0.45, 16, 44, false, false);
+        Assert.IsNull(early.Rejection);
+        Assert.IsNotNull(A320TakeoffTracking.Update(7.2, -5.9, 1, 2.0, 48, 44, false, true).Rejection);
+        Assert.IsNotNull(A320TakeoffTracking.Update(3, -2, 0.2, 2.2, 60, 44, false, true).Rejection);
+        Assert.IsNull(A320TakeoffTracking.Update(3, -2, 0.2, 2.2, 60, 44, true, true).Rejection);
+    }
+
+    [TestMethod]
+    public void TakeoffThrustVerifiesEngineResponseAndAcceleration()
+    {
+        var sensors = new A320FlightSensors { N1First = 86.2, N1Second = 86.2,
+            GroundSpeed = 63.8, Throttle1 = 86, Throttle2 = 86 };
+        Assert.IsTrue(sensors.TakeoffThrustVerified(12));
+        sensors.GroundSpeed = 18;
+        Assert.IsFalse(sensors.TakeoffThrustVerified(12));
+        sensors.GroundSpeed = 63.8;
+        sensors.N1Second = 72;
+        Assert.IsFalse(sensors.TakeoffThrustVerified(12));
+        sensors.N1Second = 99;
+        Assert.IsFalse(sensors.TakeoffThrustVerified(12));
+    }
+
+    [TestMethod]
+    public void RunwayRetryRequiresTheDepartureEndAndTheCorrectAlignment()
+    {
+        var runway = new TaxiRunway(new TaxiPosition(1500, 0), 90, 3000, 45, "09", "27");
+        Assert.IsNotNull(A320RunwayEntry.AtLineup(new TaxiPosition(140, 0.2), 90.5, "09", new[] { runway }));
+        Assert.IsNull(A320RunwayEntry.AtLineup(new TaxiPosition(140, 5), 90, "09", new[] { runway }));
+        Assert.IsNull(A320RunwayEntry.AtLineup(new TaxiPosition(140, 0), 270, "09", new[] { runway }));
+        Assert.IsNull(A320RunwayEntry.AtLineup(new TaxiPosition(450, 0), 90, "09", new[] { runway }));
+    }
+}

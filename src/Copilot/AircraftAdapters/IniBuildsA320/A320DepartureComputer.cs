@@ -52,13 +52,8 @@ internal sealed partial class A320TabletLoading
             await WaitForComputerAsync(EvaluateAsync, "route-file", "filed", "Built-in ATC did not verify receipt of the filed flight plan.", token);
     }
 
-    public async Task PrepareWeightsAsync(ImportedFlightPlan plan, CancellationToken sessionToken)
+    public async Task PrepareWeightsAsync(ImportedFlightPlan plan, double zfw, double tow, CancellationToken sessionToken)
     {
-        var zfw = A320NativeSimBrief.PlannedKilograms(plan.ZeroFuelWeight, plan.Units);
-        var tow = A320NativeSimBrief.PlannedKilograms(plan.TakeoffWeight, plan.Units);
-        if (!(zfw is >= 40000 and <= 68000) || !(tow is > 40000 and <= 80000))
-            throw new InvalidOperationException("INIT B needs the SimBrief zero fuel and takeoff weights.");
-
         await RunComputerAsync(new { airports = _airports, zfw, tow, costIndex = plan.CostIndex },
             new[] { "navdata", "loadsheet", "fplan", "init", "init-a", "init-b", "block", "verify-weight", "radio" },
             sessionToken).ConfigureAwait(false);

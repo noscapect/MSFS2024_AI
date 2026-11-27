@@ -1,0 +1,62 @@
+using System.Runtime.InteropServices;
+using Microsoft.FlightSimulator.SimConnect;
+
+namespace Msfs2024Ai.Copilot.FullFlight;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+internal struct A320FlightSensors
+{
+    private enum Data { Flight = 702 }
+    public const uint RequestId = 799;
+
+    public double Latitude, Longitude, Heading, GroundSpeed, Ias, Pitch, Bank, Agl, Altitude, VerticalSpeed,
+        OnGround, ParkingBrake, LeftBrake, RightBrake, Throttle1, Throttle2, N1First, N1Second,
+        MasterWarning, NativeWarning, Autopilot, Nav, AltitudeHold, SelectedAltitude,
+        DirectorPitch, DirectorBank, Elevator, Rudder, Oat, InCloud, Precipitation, Ice,
+        Engine1AntiIce, Engine2AntiIce, V1, Vr, V2, RunwayLength, RudderDeflection;
+
+    public bool Idle => Throttle1 is >= -2 and <= 5 && Throttle2 is >= -2 and <= 5;
+    public bool WarningsClear => MasterWarning == 0 && NativeWarning == 0;
+    public bool TaxiThrust => Throttle1 is >= -2 and <= 32 && Throttle2 is >= -2 and <= 32
+        && N1First is >= 0 and <= 45 && N1Second is >= 0 and <= 45;
+    public bool TakeoffThrustVerified(double secondsSinceBrakeRelease) =>
+        N1First is >= 80 and <= 110 && N1Second is >= 80 and <= 110 && Math.Abs(N1First - N1Second) < 10
+        && GroundSpeed * 0.514444 >= 1.25 * secondsSinceBrakeRelease;
+    public bool ClimbDetent => Throttle1 is >= 66 and <= 82 && Throttle2 is >= 66 and <= 82;
+    public bool IceProtectionRequired => Ice > 0.1 || (Oat <= 10 && (InCloud != 0 || ((int)Precipitation & 12) != 0));
+    public bool IceProtectionSet => (Engine1AntiIce != 0) == IceProtectionRequired && (Engine2AntiIce != 0) == IceProtectionRequired;
+    public bool ValidPerformance => V1 is >= 100 and <= 180 && Vr >= V1 && Vr <= 185 && V2 >= Vr && V2 <= 190
+        && RunwayLength >= 5900;
+    public bool ValidFlightParameters => Latitude is >= -90 and <= 90 && Longitude is >= -180 and <= 180
+        && Heading is >= 0 and <= 360 && GroundSpeed is >= 0 and <= 600 && Ias is >= 0 and <= 400
+        && Pitch is >= -90 and <= 90 && Bank is >= -180 and <= 180 && Math.Abs(VerticalSpeed) <= 15000;
+
+    public static void Register(SimConnect connection)
+    {
+        foreach (var (name, unit) in new[]
+        {
+            ("PLANE LATITUDE", "Degrees"), ("PLANE LONGITUDE", "Degrees"), ("PLANE HEADING DEGREES TRUE", "Degrees"),
+            ("GROUND VELOCITY", "Knots"), ("AIRSPEED INDICATED", "Knots"),
+            ("PLANE PITCH DEGREES", "Degrees"), ("PLANE BANK DEGREES", "Degrees"),
+            ("PLANE ALT ABOVE GROUND MINUS CG", "Feet"), ("INDICATED ALTITUDE", "Feet"),
+            ("VERTICAL SPEED", "Feet per minute"), ("SIM ON GROUND", "Bool"), ("BRAKE PARKING POSITION", "Bool"),
+            ("BRAKE LEFT POSITION", "Percent Over 100"), ("BRAKE RIGHT POSITION", "Percent Over 100"),
+            ("GENERAL ENG THROTTLE LEVER POSITION:1", "Percent"), ("GENERAL ENG THROTTLE LEVER POSITION:2", "Percent"),
+            ("TURB ENG N1:1", "Percent"), ("TURB ENG N1:2", "Percent"),
+            ("MASTER WARNING ACTIVE", "Bool"), ("L:INI_MASTER_WARNING", "Number"),
+            ("AUTOPILOT MASTER", "Bool"), ("AUTOPILOT NAV1 LOCK", "Bool"), ("AUTOPILOT ALTITUDE LOCK", "Bool"),
+            ("AUTOPILOT ALTITUDE LOCK VAR:1", "Feet"), ("AUTOPILOT FLIGHT DIRECTOR PITCH", "Degrees"),
+            ("AUTOPILOT FLIGHT DIRECTOR BANK", "Degrees"), ("ELEVATOR POSITION", "Position"), ("RUDDER POSITION", "Position"),
+            ("AMBIENT TEMPERATURE", "Celsius"), ("AMBIENT IN CLOUD", "Bool"), ("AMBIENT PRECIP STATE", "Mask"),
+            ("STRUCTURAL ICE PCT", "Percent"), ("GENERAL ENG ANTI ICE POSITION:1", "Bool"), ("GENERAL ENG ANTI ICE POSITION:2", "Bool"),
+            ("L:FMGS_V1_PERF", "Number"), ("L:FMGS_VR_PERF", "Number"), ("L:FMGS_V2_PERF", "Number"),
+            ("L:INI_DEP_RUNWAY_LENGTH", "Number"), ("RUDDER DEFLECTION", "Radians")
+        })
+            connection.AddToDataDefinition(Data.Flight, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0, SimConnect.SIMCONNECT_UNUSED);
+        connection.RegisterDataDefineStruct<A320FlightSensors>(Data.Flight);
+    }
+
+    public static void SetUpdates(SimConnect connection, bool enabled) =>
+        connection.RequestDataOnSimObject((Request)RequestId, Data.Flight, SimConnect.SIMCONNECT_OBJECT_ID_USER,
+            enabled ? SIMCONNECT_PERIOD.VISUAL_FRAME : SIMCONNECT_PERIOD.NEVER, SIMCONNECT_DATA_REQUEST_FLAG.DEFAULT, 0, 0, 0);
+}

@@ -52,16 +52,44 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
 {
     private readonly record struct Step(int From, int Node, int Taxiway);
 
+    public A320TaxiRoute? RemainingFrom(TaxiPosition position, double heading)
+    {
+        // A restart may occur on an unnamed connector. Match against the verified route
+        // in the direction of travel, then retain every segment from there to the same hold line.
+        var matches = Legs.Select((leg, index) =>
+        {
+            var delta = leg.End - leg.Start;
+            var start = leg.Start + delta * position.Projection(leg.Start, leg.End);
+            return (Index: index, Start: start, Offset: (position - start).Length,
+                HeadingError: Math.Abs(TaxiPosition.Turn(heading, delta.Bearing)));
+        }).Where(candidate => candidate.Offset <= 5 && candidate.HeadingError <= 35)
+            .OrderBy(candidate => candidate.Offset + candidate.HeadingError * 0.1).ToArray();
+        if (matches.Length == 0) return null;
+        var match = matches[0];
+        if (matches.Any(other => Math.Abs(other.Index - match.Index) > 2
+            && Math.Abs(other.Offset - match.Offset) < 2 && Math.Abs(other.HeadingError - match.HeadingError) < 10))
+            return null;
+        var remaining = Legs.Skip(match.Index).ToList();
+        if ((remaining[0].End - match.Start).Length > 0.3)
+            remaining[0] = remaining[0] with { Start = match.Start };
+        else if (remaining.Count > 1)
+            remaining.RemoveAt(0);
+        return this with { Legs = remaining };
+    }
+
     public static A320TaxiRoute? Plan(TaxiPosition aircraft, double heading, IReadOnlyDictionary<int, TaxiNode> nodes,
-        IReadOnlyList<TaxiEdge> edges, IReadOnlyList<TaxiRunway> runways, A320TaxiClearance clearance, out string error)
+        IReadOnlyList<TaxiEdge> edges, IReadOnlyList<TaxiRunway> runways, A320TaxiClearance clearance, out string error,
+        bool requireRunwayEntry = false)
     {
         error = "The airport scenery did not supply the cleared runway and named taxiways.";
         var runway = runways.FirstOrDefault(item => item.Primary == clearance.Runway || item.Secondary == clearance.Runway);
         if (!(runway.Length > 0) || nodes.Count == 0 || clearance.Taxiways.Count == 0) return null;
         var threshold = runway.Threshold(clearance.Runway);
         var holds = new HashSet<int>(nodes.Where(pair => pair.Value.HoldShort
-            && runway.Distance(pair.Value.Position) is > 5 and <= 170
-            && (pair.Value.Position - threshold).Length <= Math.Max(300, runway.Length * 0.30)).Select(pair => pair.Key));
+            && runway.Distance(pair.Value.Position) > 5
+            && runway.Distance(pair.Value.Position) <= (requireRunwayEntry ? 220 : 170)
+            && (pair.Value.Position - threshold).Length <= (requireRunwayEntry ? 350 : Math.Max(300, runway.Length * 0.30)))
+            .Select(pair => pair.Key));
         if (holds.Count == 0)
         {
             error = $"No scenery holding point could be verified near runway {clearance.Runway}.";
@@ -142,6 +170,13 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
                 result.Reverse();
                 var hold = nodes[step.Node].Position;
                 if (!TrimToHold(result, 24)) continue;
+                var final = result[result.Count - 1];
+                if (requireRunwayEntry && A320RunwayEntry.Plan(final.End, (final.End - final.Start).Bearing, clearance.Runway,
+                    nodes, edges, runways, hold) == null)
+                {
+                    error = "The cleared taxi route does not lead to a verified departure-end runway entry.";
+                    continue;
+                }
                 error = "";
                 return new A320TaxiRoute(clearance.Runway, result, hold);
             }
@@ -204,7 +239,7 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
         return index + 1 < names.Count && name == names[index + 1] ? index + 1 : -2;
     }
 
-    private static bool IntersectsRunway(TaxiPosition start, TaxiPosition end, TaxiRunway runway)
+    internal static bool IntersectsRunway(TaxiPosition start, TaxiPosition end, TaxiRunway runway)
     {
         var length = (end - start).Length;
         var samples = Math.Max(1, (int)Math.Ceiling(length / 6));

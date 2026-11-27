@@ -65,7 +65,8 @@ control** available if the player chooses to take over. The preview supports
 only the **iniBuilds A320neo V2**. We may add more aircraft once Full Flight
 works reliably on this one.
 
-The preview includes pushback, engine start and departure taxi. Generate a
+The preview includes pushback, engine start, departure taxi, takeoff,
+managed climb and cruise supervision. Generate a
 current **A20N** SimBrief plan with both runways and
 start at a departure-airport stand with the parking brake set, engines off
 and external power available. Set your Pilot ID or username in **Integrations**.
@@ -110,6 +111,19 @@ Once the tug is clear and the parking brake is set, Flow 5 uses the named
 taxiways from built-in MSFS ATC to plan a route to the runway holding point.
 It targets 20 knots on clear straights and up to 10 knots in corners. Flow 5
 requires a verified stop short of the runway with the parking brake set.
+
+Flows 6–8 continue from that stop without a separate start button. Copilot
+checks the runway entry and FMGS takeoff speeds, requests takeoff clearance
+from built-in MSFS Tower, lines up and rotates at the FMGS VR. It engages the
+A320 autopilot for the managed departure, sets the FCU from ATC climb
+clearances and records the regular flows as they complete. The brake stays set
+while waiting at the holding point for tower clearance.
+
+After level-off, Full Flight keeps monitoring cruise. It can stabilize the
+aircraft after an AP1 disconnect and attempt to re-engage it within the
+monitored flight envelope. It also checks cruise altitude hold and engine
+anti-ice against simulator conditions. **Return control** is available during
+these stages. Autonomous takeoff through cruise is pending live validation.
 
 MSFS treats the left-seat pilot as the player's avatar in this aircraft. The
 simulator hides that avatar in cockpit-camera views. Full Flight preserves the

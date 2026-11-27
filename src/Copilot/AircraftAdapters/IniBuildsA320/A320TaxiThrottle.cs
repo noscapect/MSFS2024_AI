@@ -4,7 +4,7 @@ namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 
 internal sealed class A320TaxiThrottle
 {
-    public const double MaximumTaxiDemand = 0.13;
+    public const double MaximumTaxiDemand = 0.18;
     private readonly Axis _first;
     private readonly Axis _second;
 
@@ -54,8 +54,21 @@ internal sealed class A320TaxiThrottle
         return (_first.Command(bounded), _second.Command(bounded));
     }
 
-    private readonly struct Axis(double idle, double climbLower)
+    public bool CalibratedForTakeoff => _first.Climb.HasValue && _second.Climb.HasValue
+        && _first.Toga.HasValue && _second.Toga.HasValue;
+
+    public (int First, int Second) ClimbCommands() => (Axis.Scale(_first.Climb!.Value), Axis.Scale(_second.Climb!.Value));
+    public (int First, int Second) TakeoffCommands() => (Axis.Scale(_first.Toga!.Value), Axis.Scale(_second.Toga!.Value));
+    public (int First, int Second) StabilizingCommands(double demand) =>
+        (_first.Command(TaxiPositionLimit(demand)), _second.Command(TaxiPositionLimit(demand)));
+
+    private static double TaxiPositionLimit(double demand) => Math.Max(0, Math.Min(demand, 0.60));
+
+    private readonly struct Axis(double idle, double climbLower, double? climb, double? toga)
     {
+        public double? Climb { get; } = climb;
+        public double? Toga { get; } = toga;
+
         public static bool TryRead(Dictionary<string, double> settings, out Axis axis)
         {
             axis = default;
@@ -63,14 +76,21 @@ internal sealed class A320TaxiThrottle
                 || !settings.TryGetValue("climb_min", out var climb)
                 || !(low is >= -1 and <= 1) || !(high >= low && high <= 1) || !(climb > high && climb <= 1))
                 return false;
-            axis = new Axis((low + high) / 2, climb);
+            double? climbCenter = settings.TryGetValue("climb_max", out var climbUpper) && climbUpper >= climb && climbUpper < 1
+                ? (climb + climbUpper) / 2 : null;
+            double? togaCenter = climbCenter.HasValue && settings.TryGetValue("toga_min", out var togaLower)
+                && settings.TryGetValue("toga_max", out var togaUpper) && togaLower > climbUpper
+                && togaUpper >= togaLower && togaUpper <= 1 ? (togaLower + togaUpper) / 2 : null;
+            axis = new Axis((low + high) / 2, climb, climbCenter, togaCenter);
             return true;
         }
 
         public int Command(double demand)
         {
             var input = idle + (climbLower - idle) * demand;
-            return (int)Math.Round(16383 * input);
+            return Scale(input);
         }
+
+        public static int Scale(double input) => (int)Math.Round(16383 * input);
     }
 }

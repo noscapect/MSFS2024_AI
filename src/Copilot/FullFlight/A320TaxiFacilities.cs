@@ -78,18 +78,28 @@ internal sealed class A320TaxiFacilities
     }
 
     public A320TaxiRoute? Plan(Sensors sensors, A320TaxiClearance clearance, out string error)
-    {
-        var points = _points.ToDictionary(pair => pair.Key,
-            pair => new TaxiNode(new TaxiPosition(pair.Value.X, pair.Value.Z), pair.Value.Type));
-        var edges = _edges.Where(edge => edge.Type is 1 or 2 or 4)
-            .Select(edge => new TaxiEdge(edge.Start, edge.End, edge.Width,
-                _names.TryGetValue(edge.NameIndex, out var label) ? label.ToUpperInvariant() : "",
-                edge.Type == 2, RunwayName(edge.RunwayNumber, edge.Designator))).ToArray();
-        return A320TaxiRoute.Plan(Project(sensors.Latitude, sensors.Longitude), sensors.TrueHeading, points, edges,
-            _runways.Select(runway => new TaxiRunway(Project(runway.Latitude, runway.Longitude), runway.Heading,
-                runway.Length, runway.Width, RunwayName(runway.PrimaryNumber, runway.PrimaryDesignator),
-                RunwayName(runway.SecondaryNumber, runway.SecondaryDesignator))).ToArray(), clearance, out error);
-    }
+        => A320TaxiRoute.Plan(Project(sensors.Latitude, sensors.Longitude), sensors.TrueHeading, TaxiNodes(),
+            TaxiEdges(), RunwayGeometry(), clearance, out error, requireRunwayEntry: true);
+
+    public A320RunwayEntry? PlanRunwayEntry(A320FlightSensors sensors, string runway, TaxiPosition? verifiedHold)
+        => A320RunwayEntry.Plan(Project(sensors.Latitude, sensors.Longitude), sensors.Heading, runway,
+            TaxiNodes(), TaxiEdges(), RunwayGeometry(), verifiedHold);
+
+    public A320RunwayEntry? VerifyRunwayLineup(A320FlightSensors sensors, string runway) =>
+        A320RunwayEntry.AtLineup(Project(sensors.Latitude, sensors.Longitude), sensors.Heading, runway, RunwayGeometry());
+
+    private Dictionary<int, TaxiNode> TaxiNodes() => _points.ToDictionary(pair => pair.Key,
+        pair => new TaxiNode(new TaxiPosition(pair.Value.X, pair.Value.Z), pair.Value.Type));
+
+    private TaxiEdge[] TaxiEdges() => _edges.Where(edge => edge.Type is 1 or 2 or 4)
+        .Select(edge => new TaxiEdge(edge.Start, edge.End, edge.Width,
+            _names.TryGetValue(edge.NameIndex, out var label) ? label.ToUpperInvariant() : "",
+            edge.Type == 2, RunwayName(edge.RunwayNumber, edge.Designator))).ToArray();
+
+    private TaxiRunway[] RunwayGeometry() => _runways.Select(runway =>
+        new TaxiRunway(Project(runway.Latitude, runway.Longitude), runway.Heading,
+            runway.Length, runway.Width, RunwayName(runway.PrimaryNumber, runway.PrimaryDesignator),
+            RunwayName(runway.SecondaryNumber, runway.SecondaryDesignator))).ToArray();
 
     public TaxiPosition Project(double latitude, double longitude)
     {

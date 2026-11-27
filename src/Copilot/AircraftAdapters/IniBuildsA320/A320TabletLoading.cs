@@ -102,11 +102,39 @@ internal sealed partial class A320TabletLoading
         }
     }
 
-    public async Task<string> StageTakeoffAsync(ImportedFlightPlan plan, CancellationToken sessionToken)
+    public async Task<(double ZeroFuelKg, double TakeoffKg)> ReadDepartureWeightsAsync(
+        ImportedFlightPlan plan, CancellationToken sessionToken)
+    {
+        var plannedFuel = A320NativeSimBrief.PlannedKilograms(
+            plan.TakeoffFuel ?? (plan.TakeoffWeight - plan.ZeroFuelWeight), plan.Units);
+        if (!(plannedFuel is > 0) || plannedFuel > _fuelKg)
+            throw new InvalidOperationException("SimBrief takeoff fuel is missing or exceeds block fuel.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var serializer = CreateSerializer();
+        using var socket = await ConnectAsync(serializer, token).ConfigureAwait(false);
+        var expected = serializer.Serialize(new { airports = _airports, payload = _payloadKg,
+            minFuel = plannedFuel - FuelToleranceKg, maxFuel = _fuelKg + FuelToleranceKg, takeoffFuel = plannedFuel });
+        var result = await EvaluateTabletAsync(socket, serializer, 1, BuildTabletExpression(expected, "weights", """
+            const gross = sim("TOTAL WEIGHT", "kilograms");
+            const fuel = sim("FUEL TOTAL QUANTITY WEIGHT", "kilograms");
+            const payload = sim("L:INI_PAYLOAD_WEIGHT_TOTAL", "number");
+            const zfw = gross - fuel;
+            const tow = zfw + Math.min(expected.takeoffFuel, fuel);
+            return Math.abs(payload - expected.payload) <= 20 && fuel >= expected.minFuel && fuel <= expected.maxFuel
+                && zfw >= 40000 && zfw <= 68000 && tow > zfw && tow <= 80000
+                ? JSON.stringify([zfw, tow]) : "blocked";
+            """), token).ConfigureAwait(false);
+        if (result == null || result == "blocked")
+            throw new InvalidOperationException("The live takeoff weight could not be verified against the loaded SimBrief payload and fuel.");
+        var weights = serializer.Deserialize<double[]>(result);
+        return (weights[0], weights[1]);
+    }
+
+    public async Task<string> StageTakeoffAsync(ImportedFlightPlan plan, double weight, CancellationToken sessionToken)
     {
         var runway = plan.OriginRunway.Trim().ToUpperInvariant();
-        var weight = A320NativeSimBrief.PlannedKilograms(
-            plan.TakeoffWeight ?? (plan.ZeroFuelWeight + plan.TakeoffFuel), plan.Units);
         if (!Regex.IsMatch(runway, @"\A(?:0[1-9]|[12][0-9]|3[0-6])[LCR]?\z") || !(weight is >= 40000 and <= 80000))
             throw new InvalidOperationException("Takeoff calculation needs a valid departure runway and takeoff weight in the SimBrief plan.");
 
@@ -239,10 +267,14 @@ internal sealed partial class A320TabletLoading
             const sim = (name, unit) => SimVar.GetSimVarValue(name, unit);
             const airports = ["INI_DEP_ICAO_EFB", "INI_DEP_ICAO2_EFB", "INI_ARR_ICAO_EFB", "INI_ARR_ICAO2_EFB"];
             const tablet = document.querySelector("ini-efb-a320neo");
-            if (!tablet || !sim("SIM ON GROUND", "bool") || !sim("BRAKE PARKING POSITION", "bool")
-                || airports.some((name, i) => sim("L:" + name, "number") !== expected.airports[i]))
+            const onGround = sim("SIM ON GROUND", "bool");
+            const climbAltitude = action.startsWith("climb-fcu-altitude-");
+            if (!tablet || airports.some((name, i) => sim("L:" + name, "number") !== expected.airports[i]))
                 return "blocked";
-            if (action === "taxi-identity") {
+            if (climbAltitude) {
+                if (onGround || !sim("AUTOPILOT MASTER", "bool") || !sim("ATC CLEARED IFR", "bool")) return "blocked";
+            } else if (!onGround || !sim("BRAKE PARKING POSITION", "bool")) return "blocked";
+            else if (action === "taxi-identity") {
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)
                     || !sim("GENERAL ENG COMBUSTION:1", "bool") || !sim("GENERAL ENG COMBUSTION:2", "bool")
                     || !sim("ATC CLEARED IFR", "bool")) return "blocked";

@@ -150,6 +150,9 @@ internal static class GsxPromptPolicy
     public static bool RequestsParkingBrakeRelease(string status) =>
         Normalize(status).Replace(" your ", " ").Replace(" the ", " ").Contains("release parking brake");
 
+    public static bool RequestsBoardingDoorClosure(string status) =>
+        Normalize(status) is "gsx waiting for your action close door 1l" or "waiting for your action close door 1l";
+
     public static bool RequestsParkingBrakeSet(string status) =>
         Normalize(status).Replace(" your ", " ").Replace(" the ", " ").Contains("set parking brake");
 

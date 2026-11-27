@@ -25,6 +25,14 @@ internal sealed class AircraftState
     public bool FullFlightEcamClear { get; set; }
     public bool FullFlightTaxiClearance { get; set; }
     public bool FullFlightHoldingShort { get; set; }
+    public bool FullFlightTakeoffBriefed { get; set; }
+    public bool FullFlightAntiIceSet { get; set; }
+    public bool FullFlightAp1Verified { get; set; }
+    public bool FullFlightClimbThrust { get; set; }
+    public bool FullFlightClimbLightsReady { get; set; }
+    public bool FullFlightCruiseBelowLightingThreshold { get; set; }
+    public bool FullFlightCruiseEstablished { get; set; }
+    public bool FullFlightCruiseStable { get; set; }
     public bool Engine1Running { get; set; }
     public bool Engine2Running { get; set; }
     public bool Engine1StarterActive { get; set; }

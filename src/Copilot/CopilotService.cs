@@ -370,7 +370,7 @@ internal sealed partial class CopilotService : Form
                 }
                 _automation.Enqueue(command);
             },
-            () => _settings.AutomationPolicy);
+            () => _fullFlightAirborne != null ? AutomationPolicy.AutomaticWhenSupported : _settings.AutomationPolicy);
         _procedureRunner.Changed += OnProcedureChanged;
         _procedureRunner.StepCompleted += SpeakProcedureCallout;
         _procedureRunner.StepCompleted += OnProcedureStepCompleted;
@@ -410,8 +410,16 @@ internal sealed partial class CopilotService : Form
     private void RegisterSimConnectHandlers(SimConnect connection)
     {
         connection.OnRecvSimobjectData += OnAircraftData;
-        connection.OnRecvFacilityData += (_, packet) => _fullFlightTaxi?.Facilities.Receive(packet);
-        connection.OnRecvFacilityDataEnd += (_, packet) => _fullFlightTaxi?.Facilities.Complete(packet);
+        connection.OnRecvFacilityData += (_, packet) =>
+        {
+            _fullFlightTaxi?.Facilities.Receive(packet);
+            _fullFlightAirborne?.Facilities.Receive(packet);
+        };
+        connection.OnRecvFacilityDataEnd += (_, packet) =>
+        {
+            _fullFlightTaxi?.Facilities.Complete(packet);
+            _fullFlightAirborne?.Facilities.Complete(packet);
+        };
         connection.OnRecvClientData += OnClientData;
         connection.OnRecvEnumerateInputEvents += OnEnumerateInputEvents;
         connection.OnRecvGetInputEvent += OnGetInputEvent;
@@ -2076,6 +2084,12 @@ internal sealed partial class CopilotService : Form
         {
             return;
         }
+        if (data.dwRequestID == A320FlightSensors.RequestId)
+        {
+            if (data.dwData.Length > 0 && data.dwData[0] is A320FlightSensors flightData)
+                OnFullFlightAirborneSensors(flightData, DateTime.UtcNow);
+            return;
+        }
         if (data.dwRequestID == A320TaxiFacilities.SensorRequest)
         {
             if (data.dwData.Length > 0 && data.dwData[0] is A320TaxiFacilities.Sensors sensors)
@@ -3288,6 +3302,7 @@ internal sealed partial class CopilotService : Form
         AdvanceFullFlightDeparture(_state);
         AdvanceFullFlightPushback(_state, nowUtc);
         AdvanceFullFlightTaxi(_state, nowUtc);
+        AdvanceFullFlightAirborne(_state, nowUtc);
         _procedureRunner.Update(_state);
         TryStartPendingGsxEngineFlow();
         TryStartPendingBeforeTakeoffFlow();
@@ -3958,6 +3973,8 @@ internal sealed partial class CopilotService : Form
             EndFullFlightPushback("Live aircraft telemetry was interrupted during pushback. Control returned.", abort: true);
         if (_fullFlightTaxi is { } taxi && now - (taxi.LastSensor == default ? taxi.Started : taxi.LastSensor) > TimeSpan.FromSeconds(5))
             EndFullFlightTaxi("Live taxi telemetry was interrupted. Control returned.", abort: true);
+        if (_fullFlightAirborne is { } flight && now - (flight.LastFrame == default ? flight.Since : flight.LastFrame) > FullFlightTelemetryTimeout)
+            EndFullFlightAirborne("Live A320 flight-control telemetry was interrupted. Control returned.", abort: true);
         TryExecuteOneShotCommand();
         _automation.Drain(command =>
         {
@@ -4316,7 +4333,9 @@ internal sealed partial class CopilotService : Form
                 ConfirmProcedureStep();
                 break;
             case "procedure pause":
-                if (_fullFlightTaxi != null)
+                if (_fullFlightAirborne is { } pausedFlight)
+                    StopAirborneAutomation(pausedFlight, "Full Flight paused.");
+                else if (_fullFlightTaxi != null)
                     EndFullFlightTaxi("Taxi automation paused. Control returned.", abort: true);
                 else if (_fullFlightPushback != null)
                     EndFullFlightPushback("Pushback automation paused. Control returned.", abort: true);
@@ -4330,6 +4349,11 @@ internal sealed partial class CopilotService : Form
                 ResumeProcedure();
                 break;
             case "procedure cancel":
+                if (_fullFlightAirborne is { } cancelledFlight)
+                {
+                    StopAirborneAutomation(cancelledFlight, "Full Flight cancelled.");
+                    break;
+                }
                 EndFullFlightTaxi("Taxi automation cancelled. Control returned.", abort: true);
                 EndFullFlightPushback("Pushback automation cancelled. Control returned.", abort: true);
                 EndFullFlightDeparture("Departure preparation cancelled. Control returned.");
@@ -5139,6 +5163,7 @@ internal sealed partial class CopilotService : Form
     private void StartProcedure(ProcedureDefinition definition)
     {
         if (_fullFlight.IsActive) return;
+        if ((_fullFlightAirborne != null) != A320AirborneFlows.Owns(definition)) return;
         if (_fullFlightTaxi != null && (definition != A320ProcedureLibrary.AfterStartAndTaxi || IsProcedureActive(_procedureRunner.Status))) return;
         if (_fullFlightPushback != null
             && (definition != A320ProcedureLibrary.EngineStartSequence || !_fullFlightPushback.EngineFlowStarted
@@ -6467,6 +6492,7 @@ internal sealed partial class CopilotService : Form
 
     private void ResetFlightProgress()
     {
+        EndFullFlightAirborne("Full Flight reset. Control returned.", abort: true);
         EndFullFlightTaxi("Taxi automation reset. Control returned.", abort: true);
         EndFullFlightPushback("Pushback automation reset. Control returned.", abort: true);
         EndFullFlightDeparture("Departure preparation reset. Control returned.");
@@ -7124,7 +7150,7 @@ internal sealed partial class CopilotService : Form
 
     private void ConfirmProcedureStep()
     {
-        if (_fullFlightPushback != null || _fullFlightTaxi != null)
+        if (_fullFlightPushback != null || _fullFlightTaxi != null || _fullFlightAirborne != null)
         {
             AppendDashboardLog("Full Flight is verifying engine and tug state. Use Return control for manual operation.");
             return;
@@ -7179,6 +7205,7 @@ internal sealed partial class CopilotService : Form
 
     private void ResumeProcedure()
     {
+        if (_fullFlightAirborne != null) return;
         if (_state == null)
         {
             Console.Error.WriteLine("Cannot resume procedure: aircraft state is unavailable.");
@@ -7223,7 +7250,8 @@ internal sealed partial class CopilotService : Form
         PrintProcedureUpdate();
         PublishEfbState(force: true);
 
-        var nextFlow = completedDefinition == null || _fullFlightDeparture != null || _fullFlightPushback != null || _fullFlightTaxi != null
+        var nextFlow = completedDefinition == null || _fullFlightDeparture != null || _fullFlightPushback != null
+            || _fullFlightTaxi != null || _fullFlightAirborne != null
             ? null
             : GetAutomaticNextFlow(completedDefinition.Id);
         if (nextFlow != null)

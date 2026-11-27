@@ -114,11 +114,16 @@ internal sealed partial class CopilotService
         if (!CanFinishFullFlightPushback(state) || !state.EngineModeNormal
             || state.A320Engine1MasterOn || state.A320Engine2MasterOn)
             return "Waiting for the parked departure configuration, engine mode NORM and both engine masters OFF.";
-        if (IsFullFlightBoardingPending(includeScheduled: false) || state.NativePushbackAttached
-            || state.NativePushbackWaiting || state.GsxPushbackFrozen
-            || !CanResumeParkedGsxPushback(state) && (state.GsxDepartureState is 4 or 5 || state.GsxBypassPin))
-            return "Another ground service is already active.";
-        if (UseGsxForFullFlightPushback(state))
+        if (IsFullFlightBoardingPending(includeScheduled: false))
+            return "Waiting for GSX boarding and baggage loading to finish.";
+        if (state.NativePushbackAttached || state.NativePushbackWaiting)
+            return "MSFS already has a pushback tug attached or waiting.";
+        var useGsx = UseGsxForFullFlightPushback(state);
+        // GSX state 1 means departure can be requested, even if its pin indication was retained.
+        if (state.GsxPushbackFrozen || !CanResumeParkedGsxPushback(state)
+            && (state.GsxDepartureState is 4 or 5 || state.GsxBypassPin && !(useGsx && state.GsxDepartureState == 1)))
+            return "GSX reports an active tug or bypass pin.";
+        if (useGsx)
             return _gsx.Snapshot.RemoteControlActive && !_gsx.Snapshot.OwnsRemoteControl
                 ? "GSX remote control is owned by another add-on." : null;
         return state.NativePushbackAvailable ? null : "MSFS pushback is unavailable at this stand.";

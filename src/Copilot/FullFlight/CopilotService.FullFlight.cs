@@ -73,7 +73,11 @@ internal sealed partial class CopilotService
             _fullFlight.TogglePause(DateTime.UtcNow);
             UpdateFullFlightControls();
         };
-        _fullFlightCancelButton.Click += (_, _) => StopFullFlight("Cancelled. Control returned.");
+        _fullFlightCancelButton.Click += (_, _) =>
+        {
+            if (_fullFlightAirborne != null) EndFullFlightAirborne("Control returned to the pilot.", abort: true);
+            else StopFullFlight("Cancelled. Control returned.");
+        };
         panel.Controls.Add(_fullFlightStartButton);
         panel.Controls.Add(_fullFlightPauseButton);
         panel.Controls.Add(_fullFlightCancelButton);
@@ -96,7 +100,8 @@ internal sealed partial class CopilotService
         var gsx = _gsx.Snapshot;
         if (gsx.PendingAction.HasValue || gsx.PendingChoice || gsx.AwaitingChoiceAcknowledgement)
             return "Finish the active GSX action first.";
-        return resumeAttachedTug && (CanRecoverAttachedGsxTug(_state, now) || CanResumeFullFlightTaxi(_state, now))
+        return resumeAttachedTug && (CanRecoverAttachedGsxTug(_state, now) || CanResumeFullFlightTaxi(_state, now)
+            || CanStartFullFlightTakeoff(_state, now))
             ? null : FullFlightSession.DepartureBlocker(_state);
     }
 
@@ -104,8 +109,13 @@ internal sealed partial class CopilotService
     {
         if (!SimBriefConfigured) return "Set a SimBrief Pilot ID or username in Integrations.";
         if (_simBriefImportInProgress) return "Wait for the current SimBrief import.";
-        if (_fullFlightDeparture != null || _fullFlightPushback != null || _fullFlightTaxi != null || IsProcedureActive(_procedureRunner.Status) || _pendingGsxEngineStartProcedure != null
-            || _pendingAutomaticBeforeTakeoffFlow || _pendingAutomaticTakeoffFlow
+        var reclaimTakeoff = _state != null && CanStartFullFlightTakeoff(_state, now)
+            && _completedProcedureIds.Contains(A320ProcedureLibrary.BeforeTakeoff.Id)
+            && (_procedureRunner.Definition == A320ProcedureLibrary.TakeoffAndClimb && _procedureRunner.CurrentStepIndex <= 2
+                || _pendingAutomaticTakeoffFlow && !IsProcedureActive(_procedureRunner.Status));
+        if (_fullFlightDeparture != null || _fullFlightPushback != null || _fullFlightTaxi != null || _fullFlightAirborne != null
+            || IsProcedureActive(_procedureRunner.Status) && !reclaimTakeoff || _pendingGsxEngineStartProcedure != null
+            || _pendingAutomaticBeforeTakeoffFlow || _pendingAutomaticTakeoffFlow && !reclaimTakeoff
             || _automation.HasPendingActions || _pendingFireTest != null
             || _pendingAircraftVerifications.HasPendingVerifications)
             return "Finish or cancel active First Officer automation.";
@@ -116,6 +126,14 @@ internal sealed partial class CopilotService
     {
         var started = DateTime.UtcNow;
         if (_fullFlight.IsActive || FullFlightStartBlocker(started) != null) return;
+        if (_procedureSession.ActiveFlightPlan is { } departurePlan && CanStartFullFlightTakeoff(_state!, started))
+        {
+            _pendingAutomaticTakeoffFlow = false;
+            if (_procedureRunner.Definition == A320ProcedureLibrary.TakeoffAndClimb && IsProcedureActive(_procedureRunner.Status))
+                _procedureRunner.Cancel();
+            BeginFullFlightTakeoff(departurePlan);
+            return;
+        }
         if (_procedureSession.ActiveFlightPlan is { } taxiPlan && CanResumeFullFlightTaxi(_state!, started))
         {
             BeginFullFlightTaxi(taxiPlan);
@@ -157,14 +175,21 @@ internal sealed partial class CopilotService
                 return;
             }
 
-            if (_settings.EnableGsxIntegration && _state!.GsxBoardingServiceCompleted
-                && _state.GsxBoardedTotal == plan.PassengerCount && _state.RequiredDoorsClosed
-                && _completedProcedureIds.Contains(A320ProcedureLibrary.FlightComputerAndPreFlight.Id)
+            if (_settings.EnableGsxIntegration && _state!.GsxBoardedTotal == plan.PassengerCount
+                && (_state.GsxBoardingServiceCompleted || _state.GsxBoardingState == 1
+                    && _gsxFileReader?.ReadTooltip().Any(GsxPromptPolicy.RequestsBoardingDoorClosure) == true)
                 && _procedureSession.ActiveFlightPlan?.GeneratedUtc == plan.GeneratedUtc
                 && A320NativeSimBrief.MatchesTabletAirports(_state, plan) && A320NativeSimBrief.ReceiptMatches(plan))
             {
                 _gsx.SetBoardingCompletedThisFlight(true);
                 AppendDashboardLog("Full Flight retained verified GSX boarding for the same flight plan.");
+            }
+            if (_completedProcedureIds.Contains(A320ProcedureLibrary.AfterStartAndTaxi.Id))
+            {
+                _completedProcedureIds.Clear();
+                _procedureSession.DepartureTaxi = null;
+                _taxiClearanceReceived = _takeoffClearanceReceived = false;
+                SaveProcedureSession();
             }
             ActivateSimBriefFlightPlan(plan);
             UpdateSimBriefStatus();
@@ -282,6 +307,11 @@ internal sealed partial class CopilotService
 
     private void StopFullFlight(string activity, bool releaseFireTest = true)
     {
+        if (_fullFlightAirborne != null)
+        {
+            EndFullFlightAirborne(activity, abort: true);
+            return;
+        }
         if (_fullFlightTaxi != null)
         {
             EndFullFlightTaxi(activity, abort: true);
@@ -621,8 +651,10 @@ internal sealed partial class CopilotService
                 ? "Full Flight verified the active FMGS route."
                 : "Full Flight verified the active FMGS route and filed it with built-in ATC.");
             _fullFlightMcduStatus = "FMGS route verified. Entering INIT B and calculating takeoff performance.";
-            await tablet.PrepareWeightsAsync(plan, token);
-            var result = await tablet.StageTakeoffAsync(plan, token);
+            var weights = await tablet.ReadDepartureWeightsAsync(plan, token);
+            AppendDashboardLog($"Full Flight verified live departure weights. ZFW {weights.ZeroFuelKg:N0} kg, estimated takeoff {weights.TakeoffKg:N0} kg.");
+            await tablet.PrepareWeightsAsync(plan, weights.ZeroFuelKg, weights.TakeoffKg, token);
+            var result = await tablet.StageTakeoffAsync(plan, weights.TakeoffKg, token);
             await tablet.ConfirmTakeoffAsync(plan.OriginRunway, token);
             if (!ReferenceEquals(_fullFlightDeparture, departure)) return;
             AppendDashboardLog($"Full Flight verified INIT B and confirmed MCDU takeoff data {result}.");
@@ -779,14 +811,16 @@ internal sealed partial class CopilotService
     private void UpdateFullFlightControls()
     {
         if (_fullFlightStartButton == null) return;
-        var active = _fullFlight.IsActive || _fullFlightDeparture != null || _fullFlightPushback != null || _fullFlightTaxi != null;
+        var active = _fullFlight.IsActive || _fullFlightDeparture != null || _fullFlightPushback != null
+            || _fullFlightTaxi != null || _fullFlightAirborne != null;
         var blocker = active ? null : FullFlightStartBlocker(DateTime.UtcNow);
         _fullFlightStartButton.Enabled = !active && blocker == null;
         _fullFlightPauseButton!.Enabled = _fullFlight.IsActive && _fullFlight.Plan != null;
         _fullFlightPauseButton.Text = _fullFlight.IsPaused ? "Resume" : "Pause";
         _fullFlightCancelButton!.Enabled = active;
         var activity = _fullFlight.IsPaused ? $"Paused — {_fullFlight.Activity}" : _fullFlight.Activity;
-        if (_fullFlightTaxi != null) activity = _fullFlightTaxi.Status;
+        if (_fullFlightAirborne != null) activity = _fullFlightAirborne.Status;
+        else if (_fullFlightTaxi != null) activity = _fullFlightTaxi.Status;
         else if (_fullFlightPushback != null) activity = _fullFlightPushback.Status;
         else if (_fullFlightDeparture != null && _fullFlightPushbackStartStatus != null)
             activity = _fullFlightPushbackStartStatus;

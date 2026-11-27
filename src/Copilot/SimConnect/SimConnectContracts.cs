@@ -520,6 +520,12 @@ internal enum CopilotEvent
     TaxiBrakeRight = 20,
     TaxiThrottle1 = 21,
     TaxiThrottle2 = 22,
+    FullFlightElevator = 23,
+    FullFlightAileron = 24,
+    FullFlightRudder = 25,
+    FullFlightEngine1AntiIce = 26,
+    FullFlightEngine2AntiIce = 27,
+    FullFlightBaroStandard = 28,
     GsxExternalSystemSet = 400,
     GsxExternalSystemToggle = 401
 }

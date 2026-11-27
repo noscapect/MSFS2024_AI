@@ -8,7 +8,7 @@ namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 
 internal sealed partial class A320TabletLoading
 {
-    private const string PushbackApproval = @"\b(?:push\s?back\s+(?:is\s+)?(?:approved|cleared)|cleared (?:for|to) push\s?back)\b";
+    private const string PushbackApproval = @"\b(?:push\s?back\s+(?:(?:is\s+)?(?:approved|cleared)|request\s+accepted)|cleared (?:for|to) push\s?back)\b";
 
     internal static string NormalizeAtcChoice(string label)
     {
@@ -83,16 +83,8 @@ internal sealed partial class A320TabletLoading
         var token = timeout.Token;
         var serializer = CreateSerializer();
         var expected = serializer.Serialize(new { airports = _airports });
-        async Task<string?> PilotAsync()
-        {
-            using var cockpit = await ConnectAsync(serializer, token).ConfigureAwait(false);
-            return await EvaluateTabletAsync(cockpit, serializer, 1,
-                BuildTabletExpression(expected, "taxi-identity", AtcCockpitControls), token).ConfigureAwait(false);
-        }
-        var pilot = await PilotAsync().ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(pilot) || pilot == "blocked")
-            throw new InvalidOperationException("The aircraft is outside the parked IFR taxi-clearance conditions.");
-        var own = AtcCallsignPattern(pilot!);
+        var pilot = await ReadTaxiControllerIdentityAsync(token).ConfigureAwait(false);
+        var own = AtcCallsignPattern(pilot);
         var page = await OpenCommunicationsAsync(serializer, token).ConfigureAwait(false);
         var requested = false;
         var acknowledged = false;
@@ -117,7 +109,7 @@ internal sealed partial class A320TabletLoading
             }
 
             var action = readback.Label ?? (!requested ? request.Label : null);
-            if (action != null && await PilotAsync().ConfigureAwait(false) == pilot)
+            if (action != null && await ReadTaxiControllerIdentityAsync(token).ConfigureAwait(false) == pilot)
             {
                 using var socket = await ConnectToPageAsync(page, token).ConfigureAwait(false);
                 var sent = await EvaluateTabletAsync(socket, serializer, 1,
@@ -146,22 +138,28 @@ internal sealed partial class A320TabletLoading
             .Select(ParseInitialIfrAltitude).FirstOrDefault(value => value.HasValue);
         if (!altitude.HasValue)
             throw new InvalidOperationException("MSFS ATC's initial IFR altitude is unavailable.");
+        await SetClearedAltitudeAsync(altitude.Value, token).ConfigureAwait(false);
+        AppLog.Write($"Full Flight verified FCU initial altitude {altitude.Value} ft from MSFS IFR clearance.");
+    }
+
+    internal async Task SetClearedAltitudeAsync(int altitude, CancellationToken token, bool airborne = false)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(35));
+        token = timeout.Token;
         var serializer = CreateSerializer();
+        var expected = serializer.Serialize(new { airports = _airports });
         using var cockpit = await ConnectAsync(serializer, token).ConfigureAwait(false);
-        var action = "fcu-altitude-" + altitude.Value.ToString(CultureInfo.InvariantCulture);
+        var action = (airborne ? "climb-fcu-altitude-" : "fcu-altitude-") + altitude.ToString(CultureInfo.InvariantCulture);
         var expression = BuildTabletExpression(expected, action, AtcCockpitControls);
-        for (var attempt = 1; attempt <= 40; attempt++)
+        for (var attempt = 1; attempt <= 95; attempt++)
         {
             var result = await EvaluateTabletAsync(cockpit, serializer, attempt, expression, token).ConfigureAwait(false);
-            if (result == "ready")
-            {
-                AppLog.Write($"Full Flight verified FCU initial altitude {altitude.Value} ft from MSFS IFR clearance.");
-                return;
-            }
+            if (result == "ready") return;
             if (result != "dialing") break;
             await Task.Delay(180, token).ConfigureAwait(false);
         }
-        throw new InvalidOperationException($"Could not verify the FCU at the cleared initial altitude of {altitude.Value} ft.");
+        throw new InvalidOperationException($"Could not verify the FCU at the cleared altitude of {altitude} ft.");
     }
 
     public async Task RequestBuiltInAtcAsync(bool pushback, CancellationToken sessionToken)
@@ -339,21 +337,35 @@ internal sealed partial class A320TabletLoading
         })()
         """;
 
-    private const string ReadCommunications = """
+    private static readonly string ReadCommunications = BuildReadCommunications("null");
+
+    private static string BuildReadCommunications(string identityJson) =>
+        RadioReadExpression.Replace("__RADIO_IDENTITY__", identityJson);
+
+    private const string RadioReadExpression = """
         (() => {
+        const identity = __RADIO_IDENTITY__;
         const element = document.querySelector('[name="Communications_ATC"]');
         const atc = element && element.manipulator;
         const history = atc && atc.m_mapChatMessage;
+        const messages = history && typeof history.values === "function"
+            ? Array.from(history.values()).filter(item => !item.translated
+                && typeof item.messageContent === "string" && item.messageContent.length < 400) : [];
+        const choices = atc && Array.isArray(atc.m_arrCurrentOptions)
+            ? atc.m_arrCurrentOptions.filter(option => option.enabled && typeof option.content === "string")
+                .map(option => option.content.trim()) : [];
+        if (identity) {
+            const aliases = identity.toUpperCase().split("|").filter(Boolean);
+            return JSON.stringify({ choices, history: messages
+                .filter(item => aliases.some(alias => item.messageContent.toUpperCase().includes(alias)))
+                .slice(-30).map(item => ({text: item.messageContent, outgoing: item.outgoing === true})) });
+        }
         return JSON.stringify({
-            choices: Array.from(document.querySelectorAll(".marquee__content span"))
-                .filter(item => item.offsetWidth).map(item => item.textContent.trim()),
+            choices,
             lines: Array.from(document.querySelectorAll("ui-resource-element[name^=Chat_ListItem]"))
                 .map(item => item.innerText.replace(/\s+/g, " ").trim())
                 .filter(line => line && line.length < 400).slice(-35),
-            controllerLines: history && typeof history.values === "function"
-                ? Array.from(history.values()).filter(item => !item.outgoing && !item.translated
-                    && typeof item.messageContent === "string" && item.messageContent.length < 400)
-                    .slice(-45).map(item => item.messageContent) : []
+            controllerLines: messages.filter(item => !item.outgoing).slice(-45).map(item => item.messageContent)
         }); })()
         """;
 
@@ -381,10 +393,10 @@ internal sealed partial class A320TabletLoading
             return [number && airline && airline + " " + number, number, tail].filter(Boolean).join("|");
         }
         if (action === "ifr") return sim("ATC CLEARED IFR", "bool") ? "cleared" : "waiting";
-        if (action.startsWith("fcu-altitude-")) {
-            const target = Number(action.slice(13));
+        if (action.startsWith("fcu-altitude-") || action.startsWith("climb-fcu-altitude-")) {
+            const target = Number(action.slice(action.lastIndexOf("-") + 1));
             const current = sim("AUTOPILOT ALTITUDE LOCK VAR:1", "feet");
-            if (!Number.isFinite(current) || !sim("ATC CLEARED IFR", "bool") || target < 1000 || target > 25000)
+            if (!Number.isFinite(current) || !sim("ATC CLEARED IFR", "bool") || target < 1000 || target > 43000)
                 return "blocked";
             if (Math.abs(current - target) < 10) return "ready";
             const scale = sim("L:INI_ALTITUDE_STATE", "number");
@@ -416,5 +428,12 @@ internal sealed partial class A320TabletLoading
         public string[] choices { get; set; } = Array.Empty<string>();
         public string[] lines { get; set; } = Array.Empty<string>();
         public string[] controllerLines { get; set; } = Array.Empty<string>();
+        public RadioMessage[] history { get; set; } = Array.Empty<RadioMessage>();
+    }
+
+    internal sealed class RadioMessage
+    {
+        public string text { get; set; } = "";
+        public bool outgoing { get; set; }
     }
 }

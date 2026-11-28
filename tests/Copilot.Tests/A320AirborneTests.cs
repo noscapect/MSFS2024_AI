@@ -57,18 +57,20 @@ public sealed class A320AirborneTests
         Assert.AreEqual(altitude, A320TabletLoading.ReadClimbAltitude(message) ?? 0);
 
     [TestMethod]
-    public void CanLineUpFromAStopBeforeMultipleShortHoldingPointSegments()
+    [DataRow(50)]
+    [DataRow(400)]
+    public void CanLineUpFromAStopBeforeMultipleShortHoldingPointSegments(int intersection)
     {
         var runway = new TaxiRunway(new TaxiPosition(1500, 0), 90, 3000, 45, "09", "27");
-        var aircraft = new TaxiPosition(50, -77);
-        var hold = new TaxiPosition(50, -50);
+        var aircraft = new TaxiPosition(intersection, -77);
+        var hold = new TaxiPosition(intersection, -50);
         var nodes = new Dictionary<int, TaxiNode>
         {
-            [0] = new(new TaxiPosition(50, -100), 1),
-            [1] = new(new TaxiPosition(50, -58), 1),
+            [0] = new(new TaxiPosition(intersection, -100), 1),
+            [1] = new(new TaxiPosition(intersection, -58), 1),
             [2] = new(hold, 2),
-            [3] = new(new TaxiPosition(50, 0), 1),
-            [4] = new(new TaxiPosition(500, 0), 1)
+            [3] = new(new TaxiPosition(intersection, 0), 1),
+            [4] = new(new TaxiPosition(intersection + 450, 0), 1)
         };
         var edges = new[]
         {
@@ -82,6 +84,7 @@ public sealed class A320AirborneTests
         var end = entry!.Route!.Legs.Last();
         Assert.AreEqual(0, entry.CrossTrack(end.End), 0.001);
         Assert.AreEqual(90, (end.End - end.Start).Bearing, 0.001);
+        Assert.AreEqual(2900 - intersection - 48, entry.RemainingMeters(end.End, 2900), 0.01);
         Assert.IsNull(A320RunwayEntry.Plan(aircraft, 180, "09", nodes, edges, new[] { runway }, hold));
         Assert.IsNull(A320RunwayEntry.Plan(aircraft, 0, "27", nodes, edges, new[] { runway }, hold));
         Assert.IsNull(A320RunwayEntry.Plan(aircraft, 0, "09", nodes, edges.Take(2).ToArray(), new[] { runway }, hold));
@@ -117,6 +120,61 @@ public sealed class A320AirborneTests
         Assert.AreEqual(-0.48, A320TakeoffTracking.ElevatorAxisDemand(0.48));
         Assert.AreEqual(0.28, A320TakeoffTracking.ElevatorAxisDemand(-0.28));
         Assert.AreEqual(0d, A320TakeoffTracking.ElevatorAxisDemand(0));
+        Assert.AreEqual(0d, A320TakeoffTracking.RotationDemand(false, -5));
+        Assert.IsTrue(A320TakeoffTracking.RotationDemand(true, -5) > 0);
+        Assert.AreEqual(0d, A320TakeoffTracking.RotationDemand(true, -13));
+    }
+
+    [TestMethod]
+    public void StableClimbCanHandOffToAutopilotBeforeSixHundredFeet()
+    {
+        var sensors = new A320FlightSensors { Agl = 440, Ias = 178, VerticalSpeed = 2400, Pitch = -11.7, Bank = 3 };
+        Assert.IsTrue(A320TakeoffTracking.CanCaptureAutopilot(sensors, 130));
+        sensors.Agl = 399;
+        Assert.IsFalse(A320TakeoffTracking.CanCaptureAutopilot(sensors, 130));
+        sensors.Agl = 440;
+        sensors.Bank = -30;
+        Assert.IsFalse(A320TakeoffTracking.CanCaptureAutopilot(sensors, 130));
+    }
+
+    [TestMethod]
+    public void InitialClimbCorrectsTowardRunwayTrackWithEitherVerifiedAileronPolarity()
+    {
+        Assert.AreEqual(1, A320TakeoffTracking.PositiveAileronResponse(0.2));
+        Assert.AreEqual(-1, A320TakeoffTracking.PositiveAileronResponse(-0.2));
+        Assert.AreEqual(0, A320TakeoffTracking.PositiveAileronResponse(0.02));
+        Assert.AreEqual(0d, A320TakeoffTracking.RunwayBankTarget(65, 65, 0), 0.001);
+        var target = A320TakeoffTracking.RunwayBankTarget(58, 65, -20);
+        Assert.IsTrue(target < 0);
+        Assert.IsTrue(A320TakeoffTracking.AileronAxisDemand(5, target, 1, 1) > 0);
+        Assert.IsTrue(A320TakeoffTracking.AileronAxisDemand(5, target, 1, -1) < 0);
+        Assert.IsTrue(A320TakeoffTracking.RunwayBankTarget(65, 65, 25) > 0);
+        Assert.IsTrue(A320TakeoffTracking.RunwayBankTarget(358, 1, 0) < 0);
+    }
+
+    [TestMethod]
+    public void ConfigOneSpeedProtectionActsBeforeOverspeedAndPreservesTheRetractionWindow()
+    {
+        Assert.IsFalse(A320ClimbSpeed.NeedsProtection(199, 146, 230, false));
+        Assert.IsTrue(A320ClimbSpeed.NeedsProtection(213, 146, 230, false));
+        Assert.IsTrue(A320ClimbSpeed.NeedsProtection(207, 146, 230, true));
+        Assert.IsFalse(A320ClimbSpeed.NeedsProtection(205, 146, 230, true));
+        Assert.IsTrue(A320ClimbSpeed.CanRetract(211, 146, 230));
+        Assert.IsFalse(A320ClimbSpeed.CanRetract(229, 146, 230));
+        Assert.IsFalse(A320ClimbSpeed.CanRetract(211, 146, 210));
+        Assert.IsTrue(A320ClimbSpeed.LimitedThrust(224, 146, 230) < A320ClimbSpeed.LimitedThrust(208, 146, 230));
+    }
+
+    [TestMethod]
+    public void CleanConfigurationRequiresBothHandleAndSurfaceReadback()
+    {
+        var sensors = new A320FlightSensors { LeftSlat = 0.05 };
+        Assert.IsFalse(sensors.FlapsClean);
+        sensors.LeftSlat = 0;
+        sensors.FlapHandle = 1;
+        Assert.IsFalse(sensors.FlapsClean);
+        sensors.FlapHandle = 0;
+        Assert.IsTrue(sensors.FlapsClean);
     }
 
     [TestMethod]
@@ -126,7 +184,17 @@ public sealed class A320AirborneTests
         Assert.IsNull(early.Rejection);
         Assert.IsNotNull(A320TakeoffTracking.Update(7.2, -5.9, 1, 2.0, 48, 44, false, true).Rejection);
         Assert.IsNotNull(A320TakeoffTracking.Update(3, -2, 0.2, 2.2, 60, 44, false, true).Rejection);
+        Assert.IsNotNull(A320TakeoffTracking.Update(15, 0, 0, -0.5, 80, 44, false, true).Rejection);
         Assert.IsNull(A320TakeoffTracking.Update(3, -2, 0.2, 2.2, 60, 44, true, true).Rejection);
+    }
+
+    [TestMethod]
+    public void ContinuesCorrectingOnRunway19AfterARecoverableCenterlineDeviation()
+    {
+        var tracking = A320TakeoffTracking.Update(-5, 0.1, 0.1, -0.4, 113, 49.74, false, true);
+        Assert.IsNull(tracking.Rejection);
+        Assert.IsTrue(tracking.Demand > 0);
+        Assert.IsNotNull(A320TakeoffTracking.Update(-5, 0.1, 0.1, -1.2, 113, 49.74, false, true).Rejection);
     }
 
     [TestMethod]
@@ -145,12 +213,13 @@ public sealed class A320AirborneTests
     }
 
     [TestMethod]
-    public void RunwayRetryRequiresTheDepartureEndAndTheCorrectAlignment()
+    public void RunwayRetryRequiresRemainingRunwayAndCorrectAlignment()
     {
         var runway = new TaxiRunway(new TaxiPosition(1500, 0), 90, 3000, 45, "09", "27");
         Assert.IsNotNull(A320RunwayEntry.AtLineup(new TaxiPosition(140, 0.2), 90.5, "09", new[] { runway }));
         Assert.IsNull(A320RunwayEntry.AtLineup(new TaxiPosition(140, 5), 90, "09", new[] { runway }));
         Assert.IsNull(A320RunwayEntry.AtLineup(new TaxiPosition(140, 0), 270, "09", new[] { runway }));
-        Assert.IsNull(A320RunwayEntry.AtLineup(new TaxiPosition(450, 0), 90, "09", new[] { runway }));
+        Assert.IsNotNull(A320RunwayEntry.AtLineup(new TaxiPosition(450, 0), 90, "09", new[] { runway }));
+        Assert.IsNull(A320RunwayEntry.AtLineup(new TaxiPosition(1250, 0), 90, "09", new[] { runway }));
     }
 }

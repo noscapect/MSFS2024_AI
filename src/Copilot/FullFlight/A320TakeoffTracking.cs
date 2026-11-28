@@ -13,9 +13,29 @@ internal static class A320TakeoffTracking
     // The simulator trace showed a nose-down response to positive elevator input at VR.
     public static double ElevatorAxisDemand(double noseUp) => -noseUp;
 
+    public static double RotationDemand(bool rotationStarted, double pitch) =>
+        rotationStarted ? TaxiPosition.Clamp((12.5 + pitch) * 0.042, 0, 0.48) : 0;
+
+    public static bool CanCaptureAutopilot(A320FlightSensors data, double v2) =>
+        data.OnGround == 0 && data.Agl >= 400 && data.VerticalSpeed >= 300 && data.Ias >= v2 - 3
+        && Math.Abs(data.Bank) <= 12 && data.Pitch is >= -20 and <= -4;
+
     public static bool RudderVerified(int direction, double position, double deflection) =>
         direction == 0 ? Math.Abs(position) < 0.035 && Math.Abs(deflection) < 0.015
             : position * direction >= 0.12 && deflection * direction >= 0.045;
+
+    public static int PositiveAileronResponse(double position) =>
+        position >= 0.12 ? 1 : position <= -0.12 ? -1 : 0;
+
+    public static double RunwayBankTarget(double heading, double runwayCourse, double crossTrack)
+    {
+        var intercept = TaxiPosition.Clamp(Math.Atan2(crossTrack, 850) * 180 / Math.PI, -4, 4);
+        var targetHeading = (runwayCourse - intercept + 360) % 360;
+        return -TaxiPosition.Clamp(TaxiPosition.Turn(heading, targetHeading) * 0.65, -8, 8);
+    }
+
+    public static double AileronAxisDemand(double bank, double targetBank, double bankRate, int axisPolarity) =>
+        axisPolarity * TaxiPosition.Clamp((bank - targetBank) * 0.038 + bankRate * 0.018, -0.30, 0.30);
 
     public static TakeoffTracking Update(double crossTrack, double headingError, double yawRate, double lateralSpeed,
         double groundSpeedKnots, double runwayWidth, bool committed, bool usingRudder)
@@ -24,8 +44,9 @@ internal static class A320TakeoffTracking
         var stopTime = speed / 2.5;
         var stopOffset = crossTrack + lateralSpeed * stopTime / 2;
         var stopLimit = runwayWidth / 2 - 8;
-        if (!committed && (Math.Abs(crossTrack) >= 5 || Math.Abs(headingError) >= 5
-            || Math.Abs(stopOffset) >= stopLimit))
+        // Keep steering through recoverable deviations. Reject if the aircraft
+        // is near the edge or its measured drift would carry it there during a stop.
+        if (!committed && (Math.Abs(crossTrack) >= stopLimit || Math.Abs(stopOffset) >= stopLimit))
             return new TakeoffTracking(0, usingRudder, "Runway centerline tracking was lost.");
 
         var lookAhead = 20 + 1.6 * speed;

@@ -10,9 +10,11 @@ internal static class A320AirborneFlows
         ("fo-takeoff-clearance", "MSFS Tower takeoff clearance received", state => state.TakeoffClearanceReceived));
 
     public static readonly ProcedureDefinition TakeoffAndClimb = WithClimbLighting(WithVerification(A320ProcedureLibrary.TakeoffAndClimb,
+        ("fo-v1", "V1", state => state.FullFlightV1Reached),
+        ("fo-rotate", "Rotate", state => state.FullFlightRotationStarted),
         ("captain-autopilot", "AP1 engaged", state => state.FullFlightAp1Verified),
         ("captain-climb-detent", "Both thrust levers in CLB", state => state.FullFlightClimbThrust),
-        ("fo-flaps", "Flaps retracted on schedule", state => state.FlapsAtDetent(0)),
+        ("fo-flaps", "Flaps and slats retracted", state => state.FullFlightFlapsClean),
         ("above-ten-thousand", "Climb lighting and barometer gate", state => state.FullFlightClimbLightsReady)));
 
     public static readonly ProcedureDefinition Cruise = WithVerification(A320ProcedureLibrary.Cruise,

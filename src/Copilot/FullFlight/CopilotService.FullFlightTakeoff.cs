@@ -12,7 +12,7 @@ namespace Msfs2024Ai.Copilot;
 
 internal sealed partial class CopilotService
 {
-    private enum DepartureStage { Holding, Lineup, CheckingRudder, Stabilizing, Roll, InitialClimb, Managed, Cruise, Stopping }
+    private enum DepartureStage { Holding, Lineup, CheckingAxes, Stabilizing, Roll, InitialClimb, Managed, Cruise, Stopping }
 
     private sealed class FullFlightAirborne(ImportedFlightPlan plan, A320TaxiThrottle throttle, A320TaxiFacilities facilities)
     {
@@ -28,18 +28,26 @@ internal sealed partial class CopilotService
         public string? AtcError, StopReason;
         public TaxiPosition? VerifiedHold;
         public A320RunwayEntry? Entry;
+        public int? IntersectionTakeoffMeters;
+        public Task<string>? IntersectionPerformance;
+        public bool TakeoffPerformanceVerified;
         public A320TaxiController? LineupController;
         public A320TabletLoading.TakeoffAuthority? Authority;
         public bool RequestedClearance, ControlsOwned, ClimbDetentCommanded, TakeoffCommitted;
+        public bool RotationStarted, BarometersVerified;
+        public DateTime NeutralAxesSince;
         public double V1, Vr, V2, RollStart, CruiseHeading;
         public bool UsingRollRudder;
-        public int RudderCheckStep;
-        public DateTime RudderCheckCommanded;
+        public bool LimitingClimbSpeed, ClimbDetentVerified;
+        public int AxisCheckStep, AileronPolarity;
+        public bool ManagedNavVerified;
+        public DateTime AxisCheckCommanded, LastAttitudeSample;
+        public double LastBank, BankRate;
         public double LastRollHeading, LastCrossTrack, RollYawRate, RollLateralSpeed;
         public DateTime LastRollSample;
         public DateTime? LineupPowerSince, ApLostSince, CruiseStableSince;
         public int ClearedAltitude, AppliedAltitude, PendingAltitude;
-        public DateTime AltitudeSetBy, ApRequested, NavLostSince, CruiseDeviationSince;
+        public DateTime AltitudeSetBy, ApRequested, NavLostSince, CruiseDeviationSince, NextAltitudeRetry;
     }
 
     private FullFlightAirborne? _fullFlightAirborne;
@@ -84,7 +92,6 @@ internal sealed partial class CopilotService
                 connection.MapClientEventToSimEvent(CopilotEvent.FullFlightRudder, "AXIS_RUDDER_SET");
                 connection.MapClientEventToSimEvent(CopilotEvent.FullFlightEngine1AntiIce, "ANTI_ICE_SET_ENG1");
                 connection.MapClientEventToSimEvent(CopilotEvent.FullFlightEngine2AntiIce, "ANTI_ICE_SET_ENG2");
-                connection.MapClientEventToSimEvent(CopilotEvent.FullFlightBaroStandard, "BAROMETRIC_STD_PRESSURE");
                 _airborneRegistration = connection;
             }
             if (verifiedFacilities == null) flight.Facilities.Request(connection, plan.OriginIcao);
@@ -138,7 +145,7 @@ internal sealed partial class CopilotService
                 StopAirborneAutomation(flight, $"Takeoff preparation timed out at {_procedureRunner.CurrentStep?.Label ?? "holding-point verification"}.");
                 return;
             }
-            if (!flight.Facilities.Received || !data.ValidPerformance || !state.FlapsAtDetent(1)
+            if (!flight.Facilities.Received || (!data.ValidPerformance && flight.IntersectionPerformance == null) || !state.FlapsAtDetent(1)
                 || !state.GroundSpoilersArmed || !state.GearHandleDown || !data.WarningsClear) return;
             if (flight.Entry == null)
             {
@@ -147,9 +154,50 @@ internal sealed partial class CopilotService
                 flight.Entry ??= flight.Facilities.PlanRunwayEntry(data, flight.Plan.OriginRunway, flight.VerifiedHold);
                 if (flight.Entry == null)
                 {
-                    StopAirborneAutomation(flight, "Could not verify a connected threshold entry to the assigned runway from this hold.");
+                    StopAirborneAutomation(flight, "Could not verify a connected entry to the assigned runway with enough pavement remaining.");
                     return;
                 }
+            }
+            if (!flight.TakeoffPerformanceVerified)
+            {
+                var entry = flight.Entry;
+                var lineup = entry.Route?.Legs.Last().End ?? flight.Facilities.Project(data.Latitude, data.Longitude);
+                var published = data.RunwayLength * 0.3048;
+                var remaining = entry.RemainingMeters(lineup, published);
+                if (remaining < Math.Max(A320RunwayEntry.MinimumTakeoffMeters, published - 280))
+                {
+                    var available = (int)(Math.Floor((remaining - 15) / 10) * 10);
+                    if (available < A320RunwayEntry.MinimumTakeoffMeters)
+                    {
+                        StopAirborneAutomation(flight, $"Only {remaining:F0} m of runway remains from this lineup.");
+                        return;
+                    }
+                    SetFullFlightAntiIce(flight, now);
+                    if (!data.IceProtectionSet) return;
+                    flight.Status = $"Calculating takeoff performance for {available:N0} m of runway.";
+                    if (flight.IntersectionPerformance == null)
+                    {
+                        var tablet = A320TabletLoading.FromPlan(flight.Plan);
+                        if (tablet == null)
+                        {
+                            StopAirborneAutomation(flight, "The SimBrief data required for takeoff calculation is missing.");
+                            return;
+                        }
+                        flight.IntersectionTakeoffMeters = available;
+                        flight.IntersectionPerformance = tablet.ConfigureIntersectionTakeoffAsync(flight.Plan, available,
+                            flight.Cancellation.Token);
+                    }
+                    if (!flight.IntersectionPerformance.IsCompleted) return;
+                    if (flight.IntersectionPerformance.Status != TaskStatus.RanToCompletion)
+                    {
+                        var reason = flight.IntersectionPerformance.Exception?.GetBaseException().Message;
+                        StopAirborneAutomation(flight, reason ?? "The shorter-runway takeoff calculation timed out.");
+                        return;
+                    }
+                    if (!data.ValidPerformance) return;
+                    AppendDashboardLog($"Full Flight verified {flight.IntersectionPerformance.Result} using {flight.IntersectionTakeoffMeters:N0} m of runway.");
+                }
+                flight.TakeoffPerformanceVerified = true;
                 flight.V1 = data.V1;
                 flight.Vr = data.Vr;
                 flight.V2 = data.V2;
@@ -210,8 +258,14 @@ internal sealed partial class CopilotService
         state.TakeoffV1SpeedKnots = (int)flight.V1;
         state.TakeoffRotateSpeedKnots = (int)flight.Vr;
         state.TakeoffV2SpeedKnots = (int)flight.V2;
+        state.FullFlightV1Reached = flight.TakeoffCommitted;
+        state.FullFlightRotationStarted = flight.RotationStarted;
         if (flight.Stage is DepartureStage.InitialClimb or DepartureStage.Managed or DepartureStage.Cruise)
+        {
+            VerifyFullFlightBarometers(flight, state, now);
+            state.FullFlightFlapsClean = data.FlapsClean && state.FlapsAtDetent(0);
             AdvanceManagedDeparture(flight, state, now);
+        }
     }
 
     private void RequestFullFlightTakeoffClearance(FullFlightAirborne flight)
@@ -228,16 +282,19 @@ internal sealed partial class CopilotService
         var position = flight.Facilities.Project(data.Latitude, data.Longitude);
         var crossTrack = entry.CrossTrack(position);
         var headingError = TaxiPosition.Turn(data.Heading, entry.Course);
-        if (!A320TakeoffTracking.Aligned(crossTrack, headingError)
-            || entry.Runway.Length - entry.Along(position) < Math.Max(1800, data.RunwayLength * 0.3048 - 280))
+        var published = data.RunwayLength * 0.3048;
+        var available = flight.IntersectionTakeoffMeters ?? Math.Max(A320RunwayEntry.MinimumTakeoffMeters, published - 280);
+        var remaining = flight.IntersectionTakeoffMeters.HasValue ? entry.RemainingMeters(position, published)
+            : entry.Runway.Length - entry.Along(position);
+        if (!A320TakeoffTracking.Aligned(crossTrack, headingError) || remaining < available)
         {
-            StopAirborneAutomation(flight, $"Runway lineup did not verify (centerline offset {crossTrack:F1} m, heading error {headingError:F1}°).");
+            StopAirborneAutomation(flight, $"Runway lineup did not verify (offset {crossTrack:F1} m, heading error {headingError:F1}°, {remaining:F0} m remaining, {available:F0} m required).");
             return;
         }
         flight.ControlsOwned = true;
         flight.RollStart = entry.Along(position);
         AppendDashboardLog($"Full Flight verified runway {flight.Plan.OriginRunway} lineup {flight.RollStart:F0} m from threshold, offset {crossTrack:F1} m, heading error {headingError:F1}°.");
-        SetDepartureStage(flight, DepartureStage.CheckingRudder, "Verifying rudder response with the brakes held.", now);
+        SetDepartureStage(flight, DepartureStage.CheckingAxes, "Verifying rudder and aileron response with the brakes held.", now);
     }
 
     private async Task GetFullFlightTakeoffClearanceAsync(FullFlightAirborne flight)
@@ -301,7 +358,7 @@ internal sealed partial class CopilotService
                 StopAirborneAutomation(flight, "An aircraft warning or invalid flight telemetry interrupted Full Flight.");
                 return;
             }
-            if (flight.Stage is DepartureStage.Lineup or DepartureStage.CheckingRudder or DepartureStage.Stabilizing or DepartureStage.Roll)
+            if (flight.Stage is DepartureStage.Lineup or DepartureStage.CheckingAxes or DepartureStage.Stabilizing or DepartureStage.Roll)
                 DriveFullFlightTakeoff(flight, data, now);
             else if (flight.Stage == DepartureStage.InitialClimb)
                 FlyInitialClimb(flight, data, now);
@@ -331,6 +388,9 @@ internal sealed partial class CopilotService
             }
             SendTaxiGroundControls(0, 0);
             SendFlightAxis(CopilotEvent.FullFlightRudder, 0);
+            flight.TakeoffCommitted = true;
+            flight.RotationStarted = true;
+            AppendDashboardLog($"Full Flight verified liftoff at {data.Ias:F1} kt IAS (VR {flight.Vr:F0} kt).");
             SetDepartureStage(flight, DepartureStage.InitialClimb, "Flying the initial climb and verifying AP1.", now);
             return;
         }
@@ -367,9 +427,9 @@ internal sealed partial class CopilotService
             return;
         }
 
-        if (flight.Stage == DepartureStage.CheckingRudder)
+        if (flight.Stage == DepartureStage.CheckingAxes)
         {
-            VerifyFullFlightRudder(flight, data, now);
+            VerifyFullFlightLateralControls(flight, data, now);
             return;
         }
 
@@ -444,37 +504,62 @@ internal sealed partial class CopilotService
             return;
         }
         SendFlightThrottle(flight.Throttle.TakeoffCommands());
-        if (data.Ias >= flight.Vr)
-            SendA320Elevator(TaxiPosition.Clamp((12.5 + data.Pitch) * 0.042, 0.03, 0.48));
+        if (!flight.RotationStarted && data.Ias >= flight.Vr)
+        {
+            flight.RotationStarted = true;
+            AppendDashboardLog($"Full Flight started rotation at {data.Ias:F1} kt IAS.");
+        }
+        SendA320Elevator(A320TakeoffTracking.RotationDemand(flight.RotationStarted, data.Pitch));
     }
 
-    private void VerifyFullFlightRudder(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
+    private void VerifyFullFlightLateralControls(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
     {
         SendTaxiBrakes(1);
-        if (!data.Idle || data.GroundSpeed > 0.5 || now - flight.Since > TimeSpan.FromSeconds(7))
+        if (!data.Idle || data.GroundSpeed > 0.5 || now - flight.Since > TimeSpan.FromSeconds(9))
         {
-            StopAirborneAutomation(flight, $"Rudder check failed at idle (step {flight.RudderCheckStep + 1}, position {data.Rudder:F3}, surface {data.RudderDeflection:F3} rad).");
+            StopAirborneAutomation(flight, $"Lateral control check failed at idle (step {flight.AxisCheckStep + 1}, rudder {data.Rudder:F3}/{data.RudderDeflection:F3} rad, aileron {data.Aileron:F3}).");
             return;
         }
-        if (data.LeftBrake < 0.5 || data.RightBrake < 0.5) return;
-        var direction = flight.RudderCheckStep == 0 ? -1 : flight.RudderCheckStep == 1 ? 1 : 0;
-        if (flight.RudderCheckCommanded != default && now - flight.RudderCheckCommanded >= TimeSpan.FromMilliseconds(250)
-            && A320TakeoffTracking.RudderVerified(direction, data.Rudder, data.RudderDeflection))
+        if (data.LeftBrake < 0.5 || data.RightBrake < 0.5)
         {
-            if (direction == 0)
-            {
-                AppendDashboardLog("Full Flight verified left and right rudder travel and neutral with both brakes applied.");
-                SetDepartureStage(flight, DepartureStage.Stabilizing, "Holding brakes while both engines stabilize.", now);
-            }
-            else
-            {
-                flight.RudderCheckStep++;
-                flight.RudderCheckCommanded = default;
-            }
+            NeutralizeFlightAxes();
+            flight.AxisCheckCommanded = default;
             return;
         }
-        if (flight.RudderCheckCommanded == default) flight.RudderCheckCommanded = now;
-        SendFlightAxis(CopilotEvent.FullFlightRudder, A320TakeoffTracking.RudderAxisDemand(direction * 0.20));
+
+        var step = flight.AxisCheckStep;
+        var aileronCheck = step >= 3;
+        var axis = aileronCheck ? CopilotEvent.FullFlightAileron : CopilotEvent.FullFlightRudder;
+        var direction = step switch { 0 or 4 => -1, 1 or 3 => 1, _ => 0 };
+        if (flight.AxisCheckCommanded != default && now - flight.AxisCheckCommanded >= TimeSpan.FromMilliseconds(250))
+        {
+            var response = A320TakeoffTracking.PositiveAileronResponse(data.Aileron);
+            var verified = step switch
+            {
+                3 => response != 0,
+                4 => response == -flight.AileronPolarity,
+                5 => Math.Abs(data.Aileron) < 0.035,
+                _ => A320TakeoffTracking.RudderVerified(direction, data.Rudder, data.RudderDeflection)
+            };
+            if (verified)
+            {
+                if (step == 3) flight.AileronPolarity = response;
+                if (step == 5)
+                {
+                    AppendDashboardLog($"Full Flight verified both directions and neutral for rudder and aileron with brakes held. Aileron polarity {flight.AileronPolarity:+0;-0}.");
+                    SetDepartureStage(flight, DepartureStage.Stabilizing, "Holding brakes while both engines stabilize.", now);
+                }
+                else
+                {
+                    flight.AxisCheckStep++;
+                    flight.AxisCheckCommanded = default;
+                }
+                return;
+            }
+        }
+        if (flight.AxisCheckCommanded == default) flight.AxisCheckCommanded = now;
+        var demand = direction * 0.20;
+        SendFlightAxis(axis, aileronCheck ? demand : A320TakeoffTracking.RudderAxisDemand(demand));
     }
 
     private static void SetDepartureStage(FullFlightAirborne flight, DepartureStage stage, string status, DateTime now)

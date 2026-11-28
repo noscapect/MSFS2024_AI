@@ -59,10 +59,11 @@ internal sealed partial class A320TabletLoading
             sessionToken).ConfigureAwait(false);
     }
 
-    public async Task ConfirmTakeoffAsync(string runway, CancellationToken sessionToken)
+    public async Task ConfirmTakeoffAsync(string runway, CancellationToken sessionToken, int? availableMeters = null)
     {
-        await RunComputerAsync(new { airports = _airports, runway },
-            new[] { "perf", "confirm-perf", "verify-perf", "close-doors" }, sessionToken).ConfigureAwait(false);
+        var actions = availableMeters.HasValue ? new[] { "intersection-perf", "intersection-confirm-perf", "intersection-verify-perf" }
+            : new[] { "perf", "confirm-perf", "verify-perf", "close-doors" };
+        await RunComputerAsync(new { airports = _airports, runway, availableMeters }, actions, sessionToken).ConfigureAwait(false);
     }
 
     public Task ReleaseGroundEquipmentAsync(CancellationToken sessionToken) =>
@@ -295,14 +296,23 @@ internal sealed partial class A320TabletLoading
             if (page !== 17 || local("FMGS1_PERF_PAGE") !== 0) return "waiting";
             const rwy = control("#show_runway_select");
             const tora = control("#output_tora");
+            const expectedTora = expected.availableMeters || local("INI_DEP_RUNWAY_LENGTH") * .3048;
             if (!rwy || rwy.value !== "RWY " + expected.runway || !tora
-                || !(Math.abs(local("INI_DEP_RUNWAY_LENGTH") * .3048 - Number(tora.value)) <= 2)
+                || !(Math.abs(expectedTora - Number(tora.value)) <= (expected.availableMeters ? 0 : 2))
                 || local("FMGS_SEND_TO_PERF") !== 1) return "blocked";
             return key("LSK6R");
         }
-        if (action === "verify-perf") return page === 17 && local("FMGS_SEND_TO_PERF") === 0
-            && local("FMGS_V1_PERF") >= 100 && local("FMGS_VR_PERF") >= local("FMGS_V1_PERF")
-            && local("FMGS_V2_PERF") >= local("FMGS_VR_PERF") ? "ready" : "waiting";
+        if (action === "verify-perf") {
+            const v1 = local("FMGS_V1_PERF"), vr = local("FMGS_VR_PERF"), v2 = local("FMGS_V2_PERF");
+            const output = selector => {
+                const element = control(selector);
+                return element ? Number(element.value) : NaN;
+            };
+            return page === 17 && local("FMGS_SEND_TO_PERF") === 0 && v1 >= 100 && vr >= v1 && v2 >= vr
+                && (!expected.availableMeters
+                    || v1 === output("#output_v1") && vr === output("#output_vr") && v2 === output("#output_v2"))
+                ? "ready" : "waiting";
+        }
         if (action === "close-doors") {
             if (!visible(control("#configs_CloseAll")))
                 return click(".sidebar-button[rel=ground]") ? "waiting" : "blocked";

@@ -29,6 +29,7 @@ internal sealed class AircraftState
     public bool FullFlightAntiIceSet { get; set; }
     public bool FullFlightAp1Verified { get; set; }
     public bool FullFlightClimbThrust { get; set; }
+    public bool FullFlightFlapsClean { get; set; }
     public bool FullFlightClimbLightsReady { get; set; }
     public bool FullFlightCruiseBelowLightingThreshold { get; set; }
     public bool FullFlightCruiseEstablished { get; set; }
@@ -415,6 +416,8 @@ internal sealed class AircraftState
     public int TakeoffV1SpeedKnots { get; set; }
     public int TakeoffRotateSpeedKnots { get; set; }
     public int? TakeoffV2SpeedKnots { get; set; }
+    public bool FullFlightV1Reached { get; set; }
+    public bool FullFlightRotationStarted { get; set; }
     public bool HundredKnotsCalloutReached =>
         IndicatedAirspeedKnots >= 100;
     public bool V1CalloutReached =>

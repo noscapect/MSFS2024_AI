@@ -26,7 +26,8 @@ internal readonly record struct TaxiPosition(double East, double North)
 internal sealed record A320TaxiClearance(string Runway, IReadOnlyList<string> Taxiways);
 internal readonly record struct TaxiNode(TaxiPosition Position, int Type)
 {
-    public bool HoldShort => Type is 2 or 4 or 5 or 6;
+    public bool RunwayHoldShort => Type is 2 or 5;
+    public bool HoldShort => RunwayHoldShort || Type is 4 or 6;
 }
 
 internal readonly record struct TaxiEdge(int Start, int End, double Width, string Name, bool Runway, string RunwayId);
@@ -48,7 +49,8 @@ internal readonly record struct TaxiRunway(TaxiPosition Center, double Heading, 
     public TaxiPosition Threshold(string runway) => Center + TaxiPosition.Direction(Heading) * (runway == Primary ? -Length / 2 : Length / 2);
 }
 
-internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs, TaxiPosition HoldLine)
+internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs, TaxiPosition HoldLine,
+    bool StartsOutsideTaxiway = false)
 {
     private readonly record struct Step(int From, int Node, int Taxiway);
 
@@ -79,7 +81,7 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
 
     public static A320TaxiRoute? Plan(TaxiPosition aircraft, double heading, IReadOnlyDictionary<int, TaxiNode> nodes,
         IReadOnlyList<TaxiEdge> edges, IReadOnlyList<TaxiRunway> runways, A320TaxiClearance clearance, out string error,
-        bool requireRunwayEntry = false)
+        bool requireRunwayEntry = false, bool pavedStart = false, bool allowHoldOnly = false)
     {
         error = "The airport scenery did not supply the cleared runway and named taxiways.";
         var runway = runways.FirstOrDefault(item => item.Primary == clearance.Runway || item.Secondary == clearance.Runway);
@@ -118,9 +120,11 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             return true;
         }
 
-        var apron = usable.Where(edge => (nodes[edge.Start].Position - aircraft).Length < 65
-            || (nodes[edge.End].Position - aircraft).Length < 65)
-            .Select(edge => new TaxiLeg(nodes[edge.Start].Position, nodes[edge.End].Position, edge.Width)).ToArray();
+        var apron = usable.Select(edge => new TaxiLeg(nodes[edge.Start].Position, nodes[edge.End].Position, edge.Width))
+            .Where(leg => (aircraft - (leg.Start + (leg.End - leg.Start)
+                * aircraft.Projection(leg.Start, leg.End))).Length < 65).ToArray();
+        var apronGap = ApronGap(aircraft, apron);
+        var outsideTaxiway = pavedStart && apronGap is > 2 and <= 10;
         foreach (var edge in usable)
         {
             var index = EnterTaxiway(clearance.Taxiways, -1, edge.Name);
@@ -143,7 +147,7 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             foreach (var fractionAhead in new[] { 0.2, 0.45, 0.7, 0.9 }.Where(value => value >= fraction))
             {
                 var merge = start + (end - start) * fractionAhead;
-                var join = JoinTaxiway(aircraft, heading, merge, course, apron, runways);
+                var join = JoinTaxiway(aircraft, heading, merge, course, apron, runways, outsideTaxiway ? apronGap : 2);
                 if (join.Count == 0) continue;
                 if (Visit(key, null, new TaxiLeg(merge, end, edge.Width),
                     join.Sum(leg => leg.Length) + (end - merge).Length + offset * 2 + 25))
@@ -151,15 +155,16 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             }
         }
         error = "No connected route from the aircraft to the runway holding point follows the ATC taxiways without crossing a runway.";
+        var hasStart = queue.Count > 0;
+        A320TaxiRoute? holdOnly = null;
         while (queue.Count > 0)
         {
             var first = queue.First();
             var step = first.Value.Dequeue();
             if (first.Value.Count == 0) queue.Remove(first.Key);
             if (costs[step] != first.Key) continue;
-            if (holds.Contains(step.Node))
+            if (holds.Contains(step.Node) && step.Taxiway == clearance.Taxiways.Count - 1)
             {
-                if (step.Taxiway != clearance.Taxiways.Count - 1) continue;
                 var result = new List<TaxiLeg>();
                 for (Step? cursor = step; cursor is Step reached; cursor = legs[reached].Previous)
                 {
@@ -169,17 +174,22 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
                 }
                 result.Reverse();
                 var hold = nodes[step.Node].Position;
-                if (!TrimToHold(result, 24)) continue;
-                var final = result[result.Count - 1];
-                if (requireRunwayEntry && A320RunwayEntry.Plan(final.End, (final.End - final.Start).Bearing, clearance.Runway,
-                    nodes, edges, runways, hold) == null)
+                if (TrimToHold(result, 24))
                 {
+                    var final = result[result.Count - 1];
+                    if (!requireRunwayEntry || A320RunwayEntry.Plan(final.End, (final.End - final.Start).Bearing,
+                        clearance.Runway, nodes, edges, runways, hold) != null)
+                    {
+                        error = "";
+                        return new A320TaxiRoute(clearance.Runway, result, hold, outsideTaxiway);
+                    }
+                    if (allowHoldOnly && nodes[step.Node].RunwayHoldShort)
+                        holdOnly ??= new A320TaxiRoute(clearance.Runway, result, hold, outsideTaxiway);
                     error = "The cleared taxi route does not lead to a verified departure-end runway entry.";
-                    continue;
                 }
-                error = "";
-                return new A320TaxiRoute(clearance.Runway, result, hold);
             }
+            // An ILS marker can sit on a cleared connector before the actual runway hold.
+            if (holds.Contains(step.Node) && nodes[step.Node].RunwayHoldShort) continue;
             foreach (var edge in adjacency[step.Node])
             {
                 var next = EnterTaxiway(clearance.Taxiways, step.Taxiway, edge.Name);
@@ -190,11 +200,13 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
                 Visit(new Step(edge.Start, edge.End, next), step, leg, first.Key + leg.Length + turn * 0.2);
             }
         }
-        return null;
+        if (holdOnly != null) error = "";
+        else if (!hasStart) error = "Could not connect the aircraft's current position and heading to the cleared taxiway.";
+        return holdOnly;
     }
 
     private static IReadOnlyList<TaxiLeg> JoinTaxiway(TaxiPosition aircraft, double heading, TaxiPosition merge,
-        double course, IReadOnlyList<TaxiLeg> apron, IReadOnlyList<TaxiRunway> runways)
+        double course, IReadOnlyList<TaxiLeg> apron, IReadOnlyList<TaxiRunway> runways, double startingGap)
     {
         if ((merge - aircraft).Length is < 14 or > 52) return Array.Empty<TaxiLeg>();
         foreach (var startArm in new[] { 13, 17, 21, 25, 9 })
@@ -206,6 +218,8 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             var lastBearing = heading;
             var lastLegEnd = aircraft;
             var legs = new List<TaxiLeg>();
+            var allowedGap = startingGap;
+            var distance = 0d;
             for (var index = 1; index <= 30; index++)
             {
                 var t = index / 30.0;
@@ -214,12 +228,12 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
                     + endHandle * (3 * u * t * t) + merge * (t * t * t);
                 var travel = sample - lastSample;
                 var turn = Math.Abs(TaxiPosition.Turn(lastBearing, travel.Bearing)) * Math.PI / 180;
+                var gap = ApronGap(sample, apron);
+                distance += travel.Length;
                 if (travel.Length < 7 * turn || runways.Any(runway => runway.Distance(sample) < 8)
-                    || !apron.Any(leg =>
-                    {
-                        var center = leg.Start + (leg.End - leg.Start) * sample.Projection(leg.Start, leg.End);
-                        return (sample - center).Length <= leg.Width / 2 + 2;
-                    })) break;
+                    || gap > allowedGap || (distance > 12 && gap > 2)) break;
+                // From a paved pushback endpoint beyond the mapped corridor, every sample must approach it.
+                allowedGap = Math.Max(2, gap);
                 if ((sample - lastLegEnd).Length >= 4 || index == 30)
                 {
                     legs.Add(new TaxiLeg(lastLegEnd, sample, 13));
@@ -231,6 +245,17 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             }
         }
         return Array.Empty<TaxiLeg>();
+    }
+
+    private static double ApronGap(TaxiPosition position, IReadOnlyList<TaxiLeg> apron)
+    {
+        var gap = double.PositiveInfinity;
+        foreach (var leg in apron)
+        {
+            var center = leg.Start + (leg.End - leg.Start) * position.Projection(leg.Start, leg.End);
+            gap = Math.Min(gap, (position - center).Length - leg.Width / 2);
+        }
+        return gap;
     }
 
     private static int EnterTaxiway(IReadOnlyList<string> names, int index, string name)

@@ -270,6 +270,10 @@ groundspeed and calibrated throttle inputs to follow the route. It targets
 20 knots on clear straights, up to 10 knots in corners, and lower speeds on
 narrow sections and near the holding point. Full Flight completes Flow 5
 after it verifies the aircraft is stopped short with the parking brake set.
+For an intersection departure that needs shorter-runway performance, Full
+Flight plans the lineup from scenery data, recalculates takeoff speeds on the
+iniBuilds tablet, and verifies the FMGS entries before requesting takeoff
+clearance. It checks the actual runway remaining again after lineup.
 [SimConnect facility definitions](https://docs.flightsimulator.com/msfs2024/flighting/programming-apis/simconnect/api-reference/facilities/simconnect_addtofacilitydefinition/)
 
 ### SimConnect transport

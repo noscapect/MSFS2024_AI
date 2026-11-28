@@ -132,7 +132,8 @@ internal sealed partial class A320TabletLoading
         return (weights[0], weights[1]);
     }
 
-    public async Task<string> StageTakeoffAsync(ImportedFlightPlan plan, double weight, CancellationToken sessionToken)
+    public async Task<string> StageTakeoffAsync(ImportedFlightPlan plan, double weight, CancellationToken sessionToken,
+        int? availableMeters = null)
     {
         var runway = plan.OriginRunway.Trim().ToUpperInvariant();
         if (!Regex.IsMatch(runway, @"\A(?:0[1-9]|[12][0-9]|3[0-6])[LCR]?\z") || !(weight is >= 40000 and <= 80000))
@@ -152,10 +153,11 @@ internal sealed partial class A320TabletLoading
         var serializer = CreateSerializer();
         using var socket = await ConnectAsync(serializer, token).ConfigureAwait(false);
         var requestId = 0;
-        var expected = serializer.Serialize(new { airports = _airports, runway, weight, flaps });
+        var expected = serializer.Serialize(new { airports = _airports, runway, weight,
+            flaps = availableMeters.HasValue ? "CONF 1+F" : flaps, availableMeters });
 
         Task<string?> EvaluateAsync(string action) => EvaluateTabletAsync(socket, serializer, ++requestId,
-            BuildTabletExpression(expected, action, TakeoffControls), token);
+            BuildTabletExpression(expected, availableMeters.HasValue ? "intersection-" + action : action, TakeoffControls), token);
 
         if (await EvaluateAsync("open").ConfigureAwait(false) != "ready")
             throw new InvalidOperationException("The aircraft tablet could not open the Take Off page.");
@@ -179,6 +181,23 @@ internal sealed partial class A320TabletLoading
             }
             throw new InvalidOperationException(error);
         }
+    }
+
+    public async Task<string> ConfigureIntersectionTakeoffAsync(ImportedFlightPlan plan, int availableMeters,
+        CancellationToken token)
+    {
+        var serializer = CreateSerializer();
+        var expected = serializer.Serialize(new { airports = _airports });
+        string? result;
+        using (var socket = await ConnectAsync(serializer, token).ConfigureAwait(false))
+            result = await EvaluateTabletAsync(socket, serializer, 1, BuildTabletExpression(expected, "intersection-weight",
+                """return JSON.stringify(sim("TOTAL WEIGHT", "kilograms"));"""), token).ConfigureAwait(false);
+        if (result == null || !double.TryParse(result, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var weight))
+            throw new InvalidOperationException("The tablet could not read the current takeoff weight.");
+        var staged = await StageTakeoffAsync(plan, weight, token, availableMeters).ConfigureAwait(false);
+        await ConfirmTakeoffAsync(plan.OriginRunway, token, availableMeters).ConfigureAwait(false);
+        return staged;
     }
 
     private static JavaScriptSerializer CreateSerializer() => new() { MaxJsonLength = MessageLimit };
@@ -263,7 +282,7 @@ internal sealed partial class A320TabletLoading
         $$"""
         (() => {
             const expected = {{expected}};
-            const action = "{{action}}";
+            let action = "{{action}}";
             const sim = (name, unit) => SimVar.GetSimVarValue(name, unit);
             const airports = ["INI_DEP_ICAO_EFB", "INI_DEP_ICAO2_EFB", "INI_ARR_ICAO_EFB", "INI_ARR_ICAO2_EFB"];
             const tablet = document.querySelector("ini-efb-a320neo");
@@ -274,6 +293,12 @@ internal sealed partial class A320TabletLoading
             if (climbAltitude) {
                 if (onGround || !sim("AUTOPILOT MASTER", "bool") || !sim("ATC CLEARED IFR", "bool")) return "blocked";
             } else if (!onGround || !sim("BRAKE PARKING POSITION", "bool")) return "blocked";
+            else if (action.startsWith("intersection-")) {
+                if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)
+                    || !sim("GENERAL ENG COMBUSTION:1", "bool") || !sim("GENERAL ENG COMBUSTION:2", "bool")
+                    || !sim("ATC CLEARED IFR", "bool")) return "blocked";
+                action = action.slice("intersection-".length);
+            }
             else if (action === "taxi-identity") {
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)
                     || !sim("GENERAL ENG COMBUSTION:1", "bool") || !sim("GENERAL ENG COMBUSTION:2", "bool")
@@ -352,6 +377,9 @@ internal sealed partial class A320TabletLoading
             if (expected.flaps && value("#input_flaps") !== expected.flaps)
                 return action === "configure" && click("#input_flaps") ? "waiting" : "blocked";
 
+            const intersection = Number.isInteger(expected.availableMeters);
+            const toga = "#input_toga";
+            const antiIce = "#input_antiice";
             const weightInput = control("#input_weight");
             const unit = weightInput && weightInput.nextElementSibling && weightInput.nextElementSibling.innerText.trim();
             const takeoffWeight = Math.round(unit === "KG" ? expected.weight : unit === "LBS" || unit === "LB"
@@ -374,14 +402,28 @@ internal sealed partial class A320TabletLoading
                     return true;
                 };
                 const direction = ("000" + Math.round(windDirection)).slice(-3);
+                const published = sim("L:INI_DEP_RUNWAY_LENGTH", "number") * 0.3048;
+                if (intersection) {
+                    if (!(expected.availableMeters >= 1800 && expected.availableMeters < published)) return "blocked";
+                    const ice = sim("GENERAL ENG ANTI ICE POSITION:1", "bool") || sim("GENERAL ENG ANTI ICE POSITION:2", "bool");
+                    const antiIceSetting = ice ? "ON" : "OFF";
+                    if (value(toga) !== "ON") return click(toga) ? "waiting" : "blocked";
+                    if (value(antiIce) !== antiIceSetting) return click(antiIce) ? "waiting" : "blocked";
+                    if (!set("#output_tora", expected.availableMeters)) return "blocked";
+                } else if (published > 0 && Math.abs(Number(value("#output_tora")) - published) > 2) {
+                    if (!set("#output_tora", Math.round(published))) return "blocked";
+                }
                 return set("#input_wind", direction + "/" + Math.round(windSpeed))
                     && set("#input_temp", Math.round(temperature)) && set("#input_alt", Math.round(pressure))
                     && set("#input_weight", takeoffWeight) ? "ready" : "blocked";
             }
+            if (intersection && (Number(value("#output_tora")) !== expected.availableMeters || value(toga) !== "ON"))
+                return "blocked";
             if (Number(value("#input_weight")) !== takeoffWeight || !/^\d{3}\/\d{1,3}$/.test(value("#input_wind"))
                 || !value("#input_temp") || !value("#input_alt")) return "blocked";
             if (action === "calculate") {
-                for (const id of ["#output_v1", "#output_vr", "#output_v2"]) {
+                for (const id of intersection ? ["#output_v1", "#output_vr", "#output_v2", "#output_mtow"]
+                    : ["#output_v1", "#output_vr", "#output_v2"]) {
                     const output = control(id);
                     if (!visible(output)) return "blocked";
                     output.value = "";
@@ -393,6 +435,7 @@ internal sealed partial class A320TabletLoading
             const vr = Number(value("#output_vr"));
             const v2 = Number(value("#output_v2"));
             if (!(100 <= v1 && v1 <= vr && vr <= v2 && v2 <= 190)) return "waiting";
+            if (intersection && !(Number(value("#output_mtow")) * 1000 >= takeoffWeight)) return "waiting";
             if (action === "send") return click("#send") ? "sent" : "waiting";
             if (action === "ack")
                 return sim("L:FMGS_SEND_TO_PERF", "number") === 1

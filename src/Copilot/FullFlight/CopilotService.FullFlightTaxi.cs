@@ -151,6 +151,7 @@ internal sealed partial class CopilotService
             start.Latitude = saved!.StartLatitude;
             start.Longitude = saved.StartLongitude;
             start.TrueHeading = saved.StartHeading;
+            start.SurfaceType = saved.StartSurfaceType ?? double.NaN;
         }
         var route = taxi.Facilities.Plan(start, taxi.Clearance, out var error);
         if (resume && route != null)
@@ -171,7 +172,8 @@ internal sealed partial class CopilotService
             _procedureSession.DepartureTaxi = new DepartureTaxiCheckpoint
             {
                 PlanGeneratedUtc = generated, Airport = plan.OriginIcao, Runway = taxi.Clearance.Runway, Taxiways = taxiways,
-                StartLatitude = start.Latitude, StartLongitude = start.Longitude, StartHeading = start.TrueHeading
+                StartLatitude = start.Latitude, StartLongitude = start.Longitude, StartHeading = start.TrueHeading,
+                StartSurfaceType = start.SurfaceType
             };
             SaveProcedureSession();
         }
@@ -292,7 +294,14 @@ internal sealed partial class CopilotService
                 taxi.MovementVerified = true;
                 AppendDashboardLog("Full Flight verified forward taxi movement.");
             }
-            var control = taxi.Controller.Update(taxi.Facilities.Project(sensors.Latitude, sensors.Longitude),
+            var position = taxi.Facilities.Project(sensors.Latitude, sensors.Longitude);
+            var route = taxi.Route!;
+            if (route.StartsOutsideTaxiway && !sensors.PavedSurface && (position - route.Legs[0].Start).Length <= 15)
+            {
+                RequestFullFlightTaxiStop(taxi, "The aircraft left pavement while joining the cleared taxiway.");
+                return;
+            }
+            var control = taxi.Controller.Update(position,
                 sensors.TrueHeading, Math.Abs(sensors.GroundSpeed), sensors.ForwardSpeed, now);
             if (control.Error != null)
             {

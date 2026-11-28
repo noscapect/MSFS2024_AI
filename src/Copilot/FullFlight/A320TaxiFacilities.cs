@@ -46,7 +46,7 @@ internal sealed class A320TaxiFacilities
             ("GENERAL ENG THROTTLE LEVER POSITION:1", "Percent"), ("GENERAL ENG THROTTLE LEVER POSITION:2", "Percent"),
             ("TURB ENG N1:1", "Percent"), ("TURB ENG N1:2", "Percent"),
             ("MASTER WARNING ACTIVE", "Bool"), ("MASTER CAUTION ACTIVE", "Bool"),
-            ("L:INI_MASTER_WARNING", "Number"), ("L:INI_MASTER_CAUTION", "Number")
+            ("L:INI_MASTER_WARNING", "Number"), ("L:INI_MASTER_CAUTION", "Number"), ("SURFACE TYPE", "Enum")
         })
             connection.AddToDataDefinition(Definition.TaxiSensors, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0, SimConnect.SIMCONNECT_UNUSED);
         connection.RegisterDataDefineStruct<Sensors>(Definition.TaxiSensors);
@@ -79,7 +79,8 @@ internal sealed class A320TaxiFacilities
 
     public A320TaxiRoute? Plan(Sensors sensors, A320TaxiClearance clearance, out string error)
         => A320TaxiRoute.Plan(Project(sensors.Latitude, sensors.Longitude), sensors.TrueHeading, TaxiNodes(),
-            TaxiEdges(), RunwayGeometry(), clearance, out error, requireRunwayEntry: true);
+            TaxiEdges(), RunwayGeometry(), clearance, out error, requireRunwayEntry: true,
+            pavedStart: sensors.OnGround != 0 && sensors.PavedSurface, allowHoldOnly: true);
 
     public A320RunwayEntry? PlanRunwayEntry(A320FlightSensors sensors, string runway, TaxiPosition? verifiedHold)
         => A320RunwayEntry.Plan(Project(sensors.Latitude, sensors.Longitude), sensors.Heading, runway,
@@ -137,8 +138,9 @@ internal sealed class A320TaxiFacilities
     {
         public double Latitude, Longitude, TrueHeading, GroundSpeed, ForwardSpeed, OnGround, ParkingBrake,
             SteeringAngle, LeftBrake, RightBrake, Throttle1, Throttle2, N1First, N1Second, MasterWarning, MasterCaution,
-            NativeWarning, NativeCaution;
+            NativeWarning, NativeCaution, SurfaceType;
 
+        public bool PavedSurface => SurfaceType is 0 or 4 or 17 or 23;
         public bool WarningsClear => MasterWarning == 0 && MasterCaution == 0 && NativeWarning == 0 && NativeCaution == 0;
         public bool ThrottlesIdle => Math.Abs(Throttle1) <= 5 && Math.Abs(Throttle2) <= 5;
         public bool TaxiPowerInRange => Throttle1 is >= -2 and <= 32 && Throttle2 is >= -2 and <= 32

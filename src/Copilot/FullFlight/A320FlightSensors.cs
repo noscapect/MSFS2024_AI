@@ -12,9 +12,13 @@ internal struct A320FlightSensors
     public double Latitude, Longitude, Heading, GroundSpeed, Ias, Pitch, Bank, Agl, Altitude, VerticalSpeed,
         OnGround, ParkingBrake, LeftBrake, RightBrake, Throttle1, Throttle2, N1First, N1Second,
         MasterWarning, NativeWarning, Autopilot, Nav, AltitudeHold, SelectedAltitude,
-        DirectorPitch, DirectorBank, Elevator, Rudder, Oat, InCloud, Precipitation, Ice,
-        Engine1AntiIce, Engine2AntiIce, V1, Vr, V2, RunwayLength, RudderDeflection;
+        DirectorPitch, Elevator, Rudder, Oat, InCloud, Precipitation, Ice,
+        Engine1AntiIce, Engine2AntiIce, V1, Vr, V2, RunwayLength, RudderDeflection,
+        FlapLimit, FlapHandle, LeftSlat, RightSlat, LeftFlap, RightFlap, Aileron;
 
+    public bool FlapsClean => Math.Abs(FlapHandle) < 0.1
+        && LeftSlat is >= 0 and <= 0.02 && RightSlat is >= 0 and <= 0.02
+        && LeftFlap is >= 0 and <= 0.02 && RightFlap is >= 0 and <= 0.02;
     public bool Idle => Throttle1 is >= -2 and <= 5 && Throttle2 is >= -2 and <= 5;
     public bool WarningsClear => MasterWarning == 0 && NativeWarning == 0;
     public bool TaxiThrust => Throttle1 is >= -2 and <= 32 && Throttle2 is >= -2 and <= 32
@@ -46,11 +50,15 @@ internal struct A320FlightSensors
             ("MASTER WARNING ACTIVE", "Bool"), ("L:INI_MASTER_WARNING", "Number"),
             ("AUTOPILOT MASTER", "Bool"), ("AUTOPILOT NAV1 LOCK", "Bool"), ("AUTOPILOT ALTITUDE LOCK", "Bool"),
             ("AUTOPILOT ALTITUDE LOCK VAR:1", "Feet"), ("AUTOPILOT FLIGHT DIRECTOR PITCH", "Degrees"),
-            ("AUTOPILOT FLIGHT DIRECTOR BANK", "Degrees"), ("ELEVATOR POSITION", "Position"), ("RUDDER POSITION", "Position"),
+            ("ELEVATOR POSITION", "Position"), ("RUDDER POSITION", "Position"),
             ("AMBIENT TEMPERATURE", "Celsius"), ("AMBIENT IN CLOUD", "Bool"), ("AMBIENT PRECIP STATE", "Mask"),
             ("STRUCTURAL ICE PCT", "Percent"), ("GENERAL ENG ANTI ICE POSITION:1", "Bool"), ("GENERAL ENG ANTI ICE POSITION:2", "Bool"),
             ("L:FMGS_V1_PERF", "Number"), ("L:FMGS_VR_PERF", "Number"), ("L:FMGS_V2_PERF", "Number"),
-            ("L:INI_DEP_RUNWAY_LENGTH", "Number"), ("RUDDER DEFLECTION", "Radians")
+            ("L:INI_DEP_RUNWAY_LENGTH", "Number"), ("RUDDER DEFLECTION", "Radians"),
+            ("FLAPS CURRENT SPEED LIMITATION", "Knots"), ("FLAPS HANDLE INDEX", "Number"),
+            ("LEADING EDGE FLAPS LEFT PERCENT", "Percent Over 100"), ("LEADING EDGE FLAPS RIGHT PERCENT", "Percent Over 100"),
+            ("TRAILING EDGE FLAPS LEFT PERCENT", "Percent Over 100"), ("TRAILING EDGE FLAPS RIGHT PERCENT", "Percent Over 100"),
+            ("AILERON POSITION", "Position")
         })
             connection.AddToDataDefinition(Data.Flight, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0, SimConnect.SIMCONNECT_UNUSED);
         connection.RegisterDataDefineStruct<A320FlightSensors>(Data.Flight);

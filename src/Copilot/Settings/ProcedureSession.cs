@@ -31,4 +31,5 @@ public sealed class DepartureTaxiCheckpoint
     public double StartLatitude { get; set; }
     public double StartLongitude { get; set; }
     public double StartHeading { get; set; }
+    public double? StartSurfaceType { get; set; }
 }

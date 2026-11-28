@@ -10618,11 +10618,22 @@ internal sealed partial class CopilotService : Form
             return;
         }
 
-        if (!_state.CaptainAltimeterStandard)
+        CommandAltimetersStandard(_state);
+        BeginNativeAction(
+            "Captain and First Officer altimeters STD",
+            state => state.CaptainAltimeterStandard
+                     && state.FirstOfficerAltimeterStandard,
+            true,
+            TimeSpan.FromSeconds(10));
+    }
+
+    private void CommandAltimetersStandard(AircraftState state)
+    {
+        if (!state.CaptainAltimeterStandard)
         {
             SendInputEventPulse(10580266766214260807UL);
         }
-        if (!_state.FirstOfficerAltimeterStandard)
+        if (!state.FirstOfficerAltimeterStandard)
         {
             SendInputEventPulse(3529555828385965624UL);
         }
@@ -10630,12 +10641,6 @@ internal sealed partial class CopilotService : Form
             "MF.SimVars.Set.1 (>K:BAROMETRIC_STD_PRESSURE) " +
             "2 (>K:BAROMETRIC_STD_PRESSURE)");
         SendMobiFlightCommand("MF.DummyCmd");
-        BeginNativeAction(
-            "Captain and First Officer altimeters STD",
-            state => state.CaptainAltimeterStandard
-                     && state.FirstOfficerAltimeterStandard,
-            true,
-            TimeSpan.FromSeconds(10));
     }
 
     private void SetWeatherRadarPwsSelector(int desiredPosition)

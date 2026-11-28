@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Net.Http;
+using System.Net.WebSockets;
 using System.Text.RegularExpressions;
+using Msfs2024Ai.Copilot.Diagnostics;
 
 namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 
@@ -77,37 +80,58 @@ internal sealed partial class A320TabletLoading
         Action<string> instructionUnsupported, CancellationToken token)
     {
         var serializer = CreateSerializer();
-        var page = await OpenCommunicationsAsync(serializer, token).ConfigureAwait(false);
+        DebuggerPage? page = null;
         var own = AtcCallsignPattern(authority.Identity);
         var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var latestClearance = authority.InitialAltitude;
         string? lastAction = null;
+        var reconnecting = false;
         while (true)
         {
-            var snapshot = await ReadRadioAsync(page, token).ConfigureAwait(false);
-            var messages = snapshot.controllerLines.Where(line => own.IsMatch(line)).ToArray();
-            var lastTakeoff = Array.FindLastIndex(messages, line => ReadTakeoffRunway(line) == authority.Runway);
-            var acknowledge = FindRadioChoice(snapshot, @"^Acknowledge (?:Climb|Altitude|Altitude Change|Instruction|IFR Instruction|Handoff|Frequency Change)(?: Clearance)?$");
-            foreach (var line in messages.Skip(lastTakeoff + 1).Where(line => previous.Add(line)))
+            token.ThrowIfCancellationRequested();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            try
             {
-                if (ParseInitialIfrAltitude(line).HasValue) continue;
-                if (Regex.IsMatch(line, @"\b(?:cancel takeoff|stop immediately|hold short|turn (?:left|right)|fly (?:runway )?heading|maintain heading|hold at|descend)\b", RegexOptions.IgnoreCase))
+                page ??= await OpenCommunicationsAsync(serializer, timeout.Token).ConfigureAwait(false);
+                var snapshot = await ReadRadioAsync(page, timeout.Token, authority.Identity).ConfigureAwait(false);
+                if (reconnecting)
                 {
-                    instructionUnsupported(line);
-                    return;
+                    AppLog.Write("Full Flight restored departure ATC monitoring.");
+                    reconnecting = false;
                 }
-                if (ReadClimbAltitude(line) is int cleared && cleared > latestClearance)
+                var messages = snapshot.history.Where(item => !item.outgoing && own.IsMatch(item.text))
+                    .Select(item => item.text).ToArray();
+                var lastTakeoff = Array.FindLastIndex(messages, line => ReadTakeoffRunway(line) == authority.Runway);
+                if (lastTakeoff >= 0) previous.UnionWith(messages.Take(lastTakeoff + 1));
+                foreach (var line in messages.Skip(lastTakeoff + 1).Where(line => previous.Add(line)))
                 {
-                    latestClearance = cleared;
-                    altitudeCleared(cleared);
+                    if (ParseInitialIfrAltitude(line).HasValue) continue;
+                    if (Regex.IsMatch(line, @"\b(?:cancel takeoff|stop immediately|hold short|turn (?:left|right)|fly (?:runway )?heading|maintain heading|hold at|descend)\b", RegexOptions.IgnoreCase))
+                    {
+                        instructionUnsupported(line);
+                        return;
+                    }
+                    if (ReadClimbAltitude(line) is int cleared && cleared > latestClearance)
+                    {
+                        latestClearance = cleared;
+                        altitudeCleared(cleared);
+                    }
                 }
+                var option = FindRadioChoice(snapshot, @"^Acknowledge (?:Climb|Altitude|Altitude Change|Instruction|IFR Instruction|Handoff|Frequency Change)(?: Clearance)?$")
+                    ?? FindRadioChoice(snapshot, @"^Contact\s+(?:.+?\s+)?(?:Departure|Center|Centre|Approach)(?:\s+on\s+\d+\.\d+)?$")
+                    ?? FindRadioChoice(snapshot, @"^Tune\s+(?:.+?\s+)?(?:Departure|Center|Centre|Approach)\s+on\s+\d+\.\d+$");
+                if (option == null) lastAction = null;
+                else if (option != lastAction && await SendRadioChoiceAsync(page, option, timeout.Token).ConfigureAwait(false)) lastAction = option;
             }
-            var option = acknowledge
-                ?? FindRadioChoice(snapshot, @"^Contact\s+(?:.+?\s+)?(?:Departure|Center|Centre|Approach)(?:\s+on\s+\d+\.\d+)?$")
-                ?? FindRadioChoice(snapshot, @"^Tune\s+(?:.+?\s+)?(?:Departure|Center|Centre|Approach)\s+on\s+\d+\.\d+$");
-            if (option == null) lastAction = null;
-            else if (option != lastAction && await SendRadioChoiceAsync(page, option, token).ConfigureAwait(false)) lastAction = option;
-            await Task.Delay(850, token).ConfigureAwait(false);
+            catch (Exception ex) when (!token.IsCancellationRequested && ex is
+                (HttpRequestException or WebSocketException or OperationCanceledException or IOException or InvalidOperationException))
+            {
+                if (!reconnecting) AppLog.Write($"Full Flight is reconnecting departure ATC while respecting the last clearance: {ex.Message}");
+                reconnecting = true;
+                page = null;
+            }
+            await Task.Delay(reconnecting ? 2500 : 850, token).ConfigureAwait(false);
         }
     }
 

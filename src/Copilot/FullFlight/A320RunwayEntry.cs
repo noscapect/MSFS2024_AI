@@ -5,16 +5,20 @@ internal sealed record A320RunwayEntry(A320TaxiRoute? Route, TaxiRunway Runway, 
     public double Course => Direction.Bearing;
     public double Along(TaxiPosition position) => (position - Threshold).Dot(Direction);
     public double CrossTrack(TaxiPosition position) => (position - Threshold).Dot(new TaxiPosition(Direction.North, -Direction.East));
+    public const int MinimumTakeoffMeters = 1800;
+
+    public double RemainingMeters(TaxiPosition position, double publishedMeters) =>
+        Math.Min(Runway.Length, publishedMeters) - Math.Max(0, Along(position));
 
     public static A320RunwayEntry? AtLineup(TaxiPosition aircraft, double heading, string runwayName,
         IReadOnlyList<TaxiRunway> runways)
     {
         var runway = runways.FirstOrDefault(item => item.Primary == runwayName || item.Secondary == runwayName);
-        if (runway.Length < 1800 || runway.Width < 30) return null;
+        if (runway.Length < MinimumTakeoffMeters || runway.Width < 30) return null;
         var direction = TaxiPosition.Direction(runway.Heading + (runway.Primary == runwayName ? 0 : 180));
         var result = new A320RunwayEntry(null, runway, runway.Threshold(runwayName), direction);
         var along = result.Along(aircraft);
-        return along >= 0 && along <= 230 && A320TakeoffTracking.Aligned(result.CrossTrack(aircraft),
+        return along >= 0 && runway.Length - along >= MinimumTakeoffMeters && A320TakeoffTracking.Aligned(result.CrossTrack(aircraft),
             TaxiPosition.Turn(heading, result.Course)) ? result : null;
     }
 
@@ -23,7 +27,7 @@ internal sealed record A320RunwayEntry(A320TaxiRoute? Route, TaxiRunway Runway, 
         IReadOnlyList<TaxiRunway> runways, TaxiPosition? verifiedHold)
     {
         var runway = runways.FirstOrDefault(item => item.Primary == runwayName || item.Secondary == runwayName);
-        if (runway.Length < 1800 || runway.Width < 30) return null;
+        if (runway.Length < MinimumTakeoffMeters || runway.Width < 30) return null;
         var threshold = runway.Threshold(runwayName);
         var direction = TaxiPosition.Direction(runway.Heading + (runway.Primary == runwayName ? 0 : 180));
         var paths = edges.Where(edge => edge.Width >= 10 && nodes.ContainsKey(edge.Start) && nodes.ContainsKey(edge.End))
@@ -52,7 +56,7 @@ internal sealed record A320RunwayEntry(A320TaxiRoute? Route, TaxiRunway Runway, 
             var along = (at - threshold).Dot(direction);
             var center = threshold + direction * along;
             if ((runwayNodes.Contains(path.Node) || (at - center).Length <= 5) && (at - center).Length <= 12
-                && along >= -8 && along <= 230 && runway.Length - along >= 1800)
+                && along >= -8 && runway.Length - along >= MinimumTakeoffMeters + 48)
             {
                 var lineup = CreateLineup(path.Legs, center, direction, runway);
                 if (lineup != null)
@@ -65,7 +69,7 @@ internal sealed record A320RunwayEntry(A320TaxiRoute? Route, TaxiRunway Runway, 
                 var leg = new TaxiLeg(at, nodes[edge.End].Position, edge.Width);
                 if (leg.Length <= 0.5 || Math.Abs(TaxiPosition.Turn((at - inbound.Start).Bearing, (leg.End - at).Bearing)) > 75
                     || runways.Any(other => other != runway && A320TaxiRoute.IntersectsRunway(leg.Start, leg.End, other))
-                    || (leg.End - threshold).Dot(direction) > 250) continue;
+                    || (leg.End - threshold).Dot(direction) > runway.Length - MinimumTakeoffMeters) continue;
                 Enqueue(next.Key + leg.Length, (edge.End, path.Node, path.Legs.Concat(new[] { leg }).ToArray()));
             }
         }

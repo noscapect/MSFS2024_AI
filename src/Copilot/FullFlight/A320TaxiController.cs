@@ -26,7 +26,8 @@ internal sealed class A320TaxiController(A320TaxiRoute route, bool runwayEntry =
         var delta = current.End - current.Start;
         var projection = current.Start + delta * proportion;
         var final = _leg == route.Legs.Count - 1;
-        while (!final && (current.End - position).Length <= Math.Min(6, current.Length * 0.60) && proportion >= 0.62)
+        while (!final && (proportion >= 0.62 && (current.End - position).Length <= Math.Min(6, current.Length * 0.60)
+            || proportion == 1 && HasReachedNextLeg(position, heading, projection, route.Legs[_leg + 1])))
         {
             current = route.Legs[++_leg];
             delta = current.End - current.Start;
@@ -72,6 +73,16 @@ internal sealed class A320TaxiController(A320TaxiRoute route, bool runwayEntry =
         var throttle = error > 1 ? TaxiPosition.Clamp(error * 0.009 + 0.035, 0.04, 0.13) : 0;
         var brake = error < -0.7 ? TaxiPosition.Clamp((-error - 0.4) * 0.10, 0.08, 0.70) : 0;
         return new TaxiControl(steering, throttle, brake, false, null);
+    }
+
+    private static bool HasReachedNextLeg(TaxiPosition position, double heading, TaxiPosition previousEnd, TaxiLeg next)
+    {
+        var progress = position.Projection(next.Start, next.End);
+        if (progress <= 0 || Math.Abs(TaxiPosition.Turn(heading, (next.End - next.Start).Bearing)) > 55)
+            return false;
+        var offset = (position - (next.Start + (next.End - next.Start) * progress)).Length;
+        return offset <= TaxiPosition.Clamp(next.Width / 2 - 3, 5, 12)
+            && offset < (position - previousEnd).Length;
     }
 
     private double TargetSpeed(double distanceToLegEnd, double remaining, double headingError)

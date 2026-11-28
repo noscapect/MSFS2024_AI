@@ -47,6 +47,27 @@ public sealed class A320TaxiTests
     }
 
     [TestMethod]
+    public void ContinuesOnTheNextTaxiwayAfterPassingAShortConnector()
+    {
+        var start = new TaxiPosition(0, 0);
+        var connector = new TaxiPosition(0.7, 0.9);
+        var next = new TaxiPosition(14.9, 7.7);
+        var route = new A320TaxiRoute("19", new[]
+        {
+            new TaxiLeg(start, connector, 13),
+            new TaxiLeg(connector, next, 25),
+            new TaxiLeg(next, new TaxiPosition(39.9, 19), 25)
+        }, new TaxiPosition(63, 29));
+        var driver = new A320TaxiController(route);
+        var control = driver.Update(new TaxiPosition(5, 3.3), 60, 5.5, 5.5, DateTime.UtcNow);
+        Assert.IsNull(control.Error);
+        Assert.IsTrue(Math.Abs(control.Steering) < 0.35);
+
+        driver = new A320TaxiController(route);
+        Assert.IsNotNull(driver.Update(new TaxiPosition(8, -9), 160, 5, 5, DateTime.UtcNow).Error);
+    }
+
+    [TestMethod]
     public void UsesClearedTaxiwaysAndStopsBeforeTheHoldLine()
     {
         var nodes = new Dictionary<int, TaxiNode>

@@ -291,7 +291,7 @@ internal sealed partial class A320TabletLoading
             if (!tablet || airports.some((name, i) => sim("L:" + name, "number") !== expected.airports[i]))
                 return "blocked";
             if (climbAltitude) {
-                if (onGround || !sim("AUTOPILOT MASTER", "bool") || !sim("ATC CLEARED IFR", "bool")) return "blocked";
+                if (onGround || sim("L:INI_AP1_ON", "number") !== 1 || !sim("ATC CLEARED IFR", "bool")) return "blocked";
             } else if (!onGround || !sim("BRAKE PARKING POSITION", "bool")) return "blocked";
             else if (action.startsWith("intersection-")) {
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)

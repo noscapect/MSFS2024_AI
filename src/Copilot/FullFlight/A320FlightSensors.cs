@@ -11,7 +11,7 @@ internal struct A320FlightSensors
 
     public double Latitude, Longitude, Heading, GroundSpeed, Ias, Pitch, Bank, Agl, Altitude, VerticalSpeed,
         OnGround, ParkingBrake, LeftBrake, RightBrake, Throttle1, Throttle2, N1First, N1Second,
-        MasterWarning, NativeWarning, Autopilot, Nav, AltitudeHold, SelectedAltitude,
+        MasterWarning, NativeWarning, Ap1Light, ManagedHeadingDot, ManagedHeadingDashed, AltitudeHold, SelectedAltitude,
         DirectorPitch, Elevator, Rudder, Oat, InCloud, Precipitation, Ice,
         Engine1AntiIce, Engine2AntiIce, V1, Vr, V2, RunwayLength, RudderDeflection,
         FlapLimit, FlapHandle, LeftSlat, RightSlat, LeftFlap, RightFlap, Aileron;
@@ -20,6 +20,8 @@ internal struct A320FlightSensors
         && LeftSlat is >= 0 and <= 0.02 && RightSlat is >= 0 and <= 0.02
         && LeftFlap is >= 0 and <= 0.02 && RightFlap is >= 0 and <= 0.02;
     public bool Idle => Throttle1 is >= -2 and <= 5 && Throttle2 is >= -2 and <= 5;
+    public bool Ap1Engaged => Ap1Light == 1;
+    public bool ManagedHeading => ManagedHeadingDot == 1 && ManagedHeadingDashed == 1;
     public bool WarningsClear => MasterWarning == 0 && NativeWarning == 0;
     public bool TaxiThrust => Throttle1 is >= -2 and <= 32 && Throttle2 is >= -2 and <= 32
         && N1First is >= 0 and <= 45 && N1Second is >= 0 and <= 45;
@@ -48,7 +50,8 @@ internal struct A320FlightSensors
             ("GENERAL ENG THROTTLE LEVER POSITION:1", "Percent"), ("GENERAL ENG THROTTLE LEVER POSITION:2", "Percent"),
             ("TURB ENG N1:1", "Percent"), ("TURB ENG N1:2", "Percent"),
             ("MASTER WARNING ACTIVE", "Bool"), ("L:INI_MASTER_WARNING", "Number"),
-            ("AUTOPILOT MASTER", "Bool"), ("AUTOPILOT NAV1 LOCK", "Bool"), ("AUTOPILOT ALTITUDE LOCK", "Bool"),
+            ("L:INI_AP1_ON", "Number"), ("L:INI_FCU_HDG_DOT", "Number"), ("L:INI_FCU_HDG_DASHED", "Number"),
+            ("AUTOPILOT ALTITUDE LOCK", "Bool"),
             ("AUTOPILOT ALTITUDE LOCK VAR:1", "Feet"), ("AUTOPILOT FLIGHT DIRECTOR PITCH", "Degrees"),
             ("ELEVATOR POSITION", "Position"), ("RUDDER POSITION", "Position"),
             ("AMBIENT TEMPERATURE", "Celsius"), ("AMBIENT IN CLOUD", "Bool"), ("AMBIENT PRECIP STATE", "Mask"),

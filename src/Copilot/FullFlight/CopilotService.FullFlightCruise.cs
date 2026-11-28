@@ -12,7 +12,7 @@ internal sealed partial class CopilotService
 {
     private void FlyInitialClimb(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
     {
-        if (data.Autopilot != 0 && data.OnGround == 0)
+        if (data.Ap1Engaged && data.OnGround == 0)
         {
             NeutralizeFlightAxes();
             SetDepartureStage(flight, DepartureStage.Managed, "AP1 engaged. Verifying FMGS NAV.", now);
@@ -39,12 +39,12 @@ internal sealed partial class CopilotService
     private void AdvanceManagedDeparture(FullFlightAirborne flight, AircraftState state, DateTime now)
     {
         var data = flight.Sensors;
-        state.FullFlightAp1Verified = data.Autopilot != 0;
+        state.FullFlightAp1Verified = data.Ap1Engaged;
         state.FullFlightClimbThrust = flight.ClimbDetentVerified;
         var transition = flight.Plan.TransitionAltitudeFeet ?? state.TransitionAltitudeFeet;
         var standard = state.CaptainAltimeterStandard && state.FirstOfficerAltimeterStandard;
         state.FullFlightClimbLightsReady = data.Altitude >= 10000 && (data.Altitude < transition || standard);
-        if (data.Autopilot == 0) return;
+        if (!data.Ap1Engaged) return;
 
         SetFullFlightAntiIce(flight, now);
         if (flight.Stage == DepartureStage.Managed && !state.FullFlightFlapsClean && !state.GearHandleDown
@@ -72,7 +72,7 @@ internal sealed partial class CopilotService
         }
         if (_fullFlightAirborne != flight) return;
 
-        state.FullFlightCruiseEstablished = data.Autopilot != 0 && data.Nav != 0 && data.AltitudeHold != 0
+        state.FullFlightCruiseEstablished = data.Ap1Engaged && data.ManagedHeading && data.AltitudeHold != 0
             && flight.AppliedAltitude >= cruiseAltitude && Math.Abs(data.SelectedAltitude - cruiseAltitude) <= 50
             && Math.Abs(data.Altitude - cruiseAltitude) <= 250 && Math.Abs(data.VerticalSpeed) < 300
             && state.FullFlightFlapsClean && data.ClimbDetent && (cruiseAltitude < transition || standard);
@@ -236,7 +236,7 @@ internal sealed partial class CopilotService
             return;
         }
         ControlDepartureThrust(flight, data, now);
-        if (data.Autopilot == 0)
+        if (!data.Ap1Engaged)
         {
             flight.ManagedNavVerified = false;
             RecoverFullFlightAutopilot(flight, data, now);
@@ -251,10 +251,10 @@ internal sealed partial class CopilotService
             AppendDashboardLog("Full Flight restored AP1 and returned the flight axes to neutral.");
         }
         flight.CruiseHeading = data.Heading;
-        if (data.Nav != 0)
+        if (data.ManagedHeading)
         {
             if (!flight.ManagedNavVerified)
-                AppendDashboardLog($"Full Flight verified AP1 and managed FMGS NAV for departure {flight.Plan.SidIdentifier}.");
+                AppendDashboardLog($"Full Flight verified AP1 and managed heading for departure {flight.Plan.SidIdentifier}.");
             flight.ManagedNavVerified = true;
             flight.NavLostSince = default;
             return;

@@ -126,6 +126,18 @@ public sealed class A320AirborneTests
     }
 
     [TestMethod]
+    public void UsesTheA320AutopilotAndManagedHeadingIndications()
+    {
+        var sensors = new A320FlightSensors { Ap1Light = 1, ManagedHeadingDot = 1, ManagedHeadingDashed = 1 };
+        Assert.IsTrue(sensors.Ap1Engaged);
+        Assert.IsTrue(sensors.ManagedHeading);
+        sensors.Ap1Light = 0;
+        Assert.IsFalse(sensors.Ap1Engaged);
+        sensors.ManagedHeadingDashed = 0;
+        Assert.IsFalse(sensors.ManagedHeading);
+    }
+
+    [TestMethod]
     public void StableClimbCanHandOffToAutopilotBeforeSixHundredFeet()
     {
         var sensors = new A320FlightSensors { Agl = 440, Ias = 178, VerticalSpeed = 2400, Pitch = -11.7, Bank = 3 };

@@ -55,7 +55,8 @@ internal sealed partial class A320TabletLoading
     public async Task PrepareWeightsAsync(ImportedFlightPlan plan, double zfw, double tow, CancellationToken sessionToken)
     {
         await RunComputerAsync(new { airports = _airports, zfw, tow, costIndex = plan.CostIndex },
-            new[] { "navdata", "loadsheet", "fplan", "init", "init-a", "init-b", "block", "verify-weight", "radio" },
+            new[] { "navdata", "loadsheet", "fmgc-menu", "fmgc-select", "fplan", "init", "init-a", "init-b",
+                "block", "verify-weight", "radio" },
             sessionToken).ConfigureAwait(false);
     }
 
@@ -268,8 +269,18 @@ internal sealed partial class A320TabletLoading
             const cg = control("#zfwcgval");
             return cg && /ZFWCG.+\d{2}(\.\d)?%/.test(cg.textContent) ? "ready" : "blocked";
         }
-        if (local("FMGS1_ACTIVE_SUBSYSTEM") !== 1) return "blocked";
-        if (action === "fplan") return key("FPLAN");
+        const fmgsActive = local("FMGS1_ACTIVE_SUBSYSTEM") === 1;
+        const mcduMenu = page === 1 || page === 22;
+        if (action === "fmgc-menu") {
+            if (local("FMGS1_LOADING_SUBSYSTEM") !== 0) return "waiting";
+            return fmgsActive || mcduMenu ? "ready" : key("MENU");
+        }
+        if (action === "fmgc-select") {
+            if (local("FMGS1_LOADING_SUBSYSTEM") !== 0) return "waiting";
+            return fmgsActive ? "ready" : mcduMenu ? key("LSK1L") : "waiting";
+        }
+        if (action === "fplan") return fmgsActive ? key("FPLAN") : "waiting";
+        if (!fmgsActive) return "blocked";
         if (action === "init") return page === 4 ? key("INIT") : "waiting";
         if (action === "init-a") {
             if (page !== 2) return "waiting";

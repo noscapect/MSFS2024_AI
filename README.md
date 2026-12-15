@@ -66,10 +66,23 @@ only the **iniBuilds A320neo V2**. We may add more aircraft once Full Flight
 works reliably on this one.
 
 The preview includes pushback, engine start, departure taxi, takeoff,
-managed climb and cruise supervision. Generate a
+managed climb and cruise supervision. The iniBuilds A320neo V2 ILS landing
+preview adds descent preparation, approach configuration, dual-autopilot
+autoland and a stop on the runway using built-in ATC. The landing sequence
+still needs an end-to-end simulator test. Arrival taxi and parking are future
+work. Generate a
 current **A20N** SimBrief plan with both runways and
 start at a departure-airport stand with the parking brake set, engines off
 and external power available. Set your Pilot ID or username in **Integrations**.
+
+For a faster cold and dark start, select **Quick Depart** next to
+**Start Full Flight preview** before starting the flight. This skips GSX passenger
+boarding and baggage loading. The tablet still applies the planned SimBrief
+weights and fuel instantly. GSX pushback remains available. The switch defaults
+to off, remembers your choice and leaves normal First Officer flights unchanged.
+If an external GSX boarding service has already started, it must finish first.
+Allow time for cockpit setup, MCDU programming, ATC clearance and tug arrival.
+A complete cold and dark Quick Depart run still needs simulator validation.
 
 Select **Start Full Flight preview** on the desktop dashboard. It fetches the
 latest plan and runs parked setup through electrical power, ADIRS NAV, fire
@@ -83,8 +96,8 @@ iniBuilds tablet. It checks the native tablet airport fields and the aircraft's
 OFP and route receipts. With the MSFS Coherent debugger available in Developer
 Mode, Full Flight imports SimBrief on the tablet's Payload page and selects
 Instant loading after verifying the planned passenger count and weights. It confirms
-actual payload and fuel through simulator telemetry before passing that passenger
-count to GSX and requesting boarding. If boarding is already underway, it gives
+actual payload and fuel through simulator telemetry. With Quick Depart off and
+GSX auto boarding enabled, it sends the passenger count to GSX. If boarding is already underway, it gives
 GSX time to finish before applying the load.
 It uses the departure runway, takeoff weight and live simulator
 weather to calculate and confirm takeoff data through the native tablet and MCDU.
@@ -95,7 +108,7 @@ normal First Officer workflow at the current step. SayIntentions can request
 clearances when Copilot communications is enabled. With built-in ATC, Full
 Flight files the route and uses the simulator's Communications choices to
 request and verify IFR and pushback clearance.
-If GSX auto boarding is enabled,
+With automatic GSX boarding enabled and Quick Depart off,
 the app starts boarding after verifying the tablet load, uses GSX's recommended handler when
 listed, boards both pilots and cabin crew, and waits for GSX to finish boarding
 and loading baggage. The reported boarded count must match SimBrief.
@@ -117,7 +130,9 @@ checks the runway entry and FMGS takeoff speeds, requests takeoff clearance
 from built-in MSFS Tower, lines up and rotates at the FMGS VR. It engages the
 A320 autopilot for the managed departure, sets the FCU from ATC climb
 clearances and records the regular flows as they complete. The brake stays set
-while waiting at the holding point for tower clearance.
+while waiting at the holding point for tower clearance. If conditions change
+during lineup, Copilot adjusts engine anti-ice. Before takeoff it holds the
+brakes and waits for both switches to match, then resumes automatically.
 
 After level-off, Full Flight keeps monitoring cruise. It can stabilize the
 aircraft after an AP1 disconnect and attempt to re-engage it within the

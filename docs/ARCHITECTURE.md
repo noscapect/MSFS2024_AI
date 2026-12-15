@@ -235,6 +235,25 @@ starter, fuel flow, and stabilization readbacks. It starts Flow 5 after
 verifying the tug is clear and the parking brake is set. MCDU tasks keep
 their normal checkpoints.
 
+The desktop stores Quick Depart in FullFlightQuickDepart, defaulting to off.
+The choice is locked during a run. It suppresses both automatic boarding
+request paths and the GSX boarded-count check without recording a fictitious
+boarding completion. The native tablet still applies and verifies SimBrief
+weights and fuel. Active GSX boarding states 4 and 5 still block pushback.
+
+For pushback, a recent SayIntentions heading takes priority. Otherwise
+PushbackLane uses true heading and the airport taxi graph to estimate the
+direction toward a reachable departure hold. GSX menu selection falls back
+to the existing route policy when no match is available. The taxi planner
+first follows the ATC names in order, then tries short mapped connectors
+from a paved start. Departure hold selection considers runway separation and
+remaining length along the runway axis. Runway entry is checked separately.
+
+Before the takeoff roll, Full Flight retries mismatched engine anti-ice
+switches at four-second intervals. During stabilization it holds the brakes
+and commands idle until both readbacks match, then restarts the thrust ramp.
+After 30 seconds without confirmation it stops and reports both readbacks.
+
 The public SimConnect AI flight-plan API targets AI-controlled aircraft.
 BeyondATC documents control of the aircraft it injects. The Full Flight
 controller uses the loaded aircraft's simulator controls and will use its
@@ -263,6 +282,15 @@ clearances use current Communications options and the aircraft's replies.
 [iniBuilds SimBrief import](https://forum.inibuilds.com/topic/24119-how-to-import-flightplans-from-simbrief/)
 [iniBuilds WASM paths](https://forum.inibuilds.com/topic/24256-how-to-clear-the-wasm-folder/)
 [MSFS Coherent debugger](https://docs.flightsimulator.com/msfs2024/html/6_Programming_APIs/JavaScript/Coherent_GT_Debugger.htm)
+
+For an ILS arrival the controller loads the runway frequency and front
+course from simulator facilities and verifies both radios. It uses the
+normal A320 landing checklist for lights, flaps, gear, spoilers and
+autobrake. Autoland requires localizer and glideslope capture, both
+autopilots, landing configuration and Tower clearance. Full Flight verifies
+touchdown and stops on the runway before completing Flow 10. The preview
+still needs end-to-end simulator verification.
+[MSFS runway facility data](https://microsoft.github.io/msfs-avionics-mirror/2024/docs/api/@microsoft/msfs-sdk/interfaces/AirportRunway/)
 
 Departure taxi matches the built-in ATC clearance to SimConnect taxi nodes,
 paths and runway holding points. The A320 controller uses live position, heading,

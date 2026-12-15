@@ -188,7 +188,10 @@ internal sealed partial class CopilotService
     {
         var level = flight.Plan.DestinationTransitionLevelFeet ?? ArrivalTransitionAltitude(flight, state);
         // The FCU can hold the transition level with a small positive altitude error.
-        flight.ArrivalBaroTransitionReached |= level > 0 && flight.Sensors.Altitude <= level + 50;
+        flight.ArrivalBaroTransitionReached |= A320AirborneFlows.ReachArrivalQnh(level,
+            flight.Sensors.Altitude, flight.Sensors.SelectedAltitude,
+            Volatile.Read(ref flight.ApproachClearance) != null || Volatile.Read(ref flight.LandingClearance) != null,
+            state.ApproachDistanceToTouchdownNm);
         if (!flight.ArrivalBaroTransitionReached) return;
         var qnh = Volatile.Read(ref flight.ArrivalAtcQnh);
         if (qnh == 0 && (state.ApproachDistanceToTouchdownNm is not (>= 0 and <= 30)
@@ -207,7 +210,9 @@ internal sealed partial class CopilotService
         flight.LastBaroCommand = now;
         if (flight.Sensors.CaptainStandard || flight.Sensors.FirstOfficerStandard)
         {
-            SendA320FlightCommand("(>K:BAROMETRIC)");
+            if (flight.Sensors.CaptainStandard) SendInputEventPulse(10580266766214260807UL);
+            if (flight.Sensors.FirstOfficerStandard) SendInputEventPulse(3529555828385965624UL);
+            AppLog.Write($"Full Flight requesting QNH mode for {qnh} hPa. Captain/FO modes {flight.Sensors.CaptainBaroMode}/{flight.Sensors.FirstOfficerBaroMode}.");
             return;
         }
         if (!captainSet) SetFullFlightAltimeter(1, qnh);
@@ -298,10 +303,25 @@ internal sealed partial class CopilotService
                 ?? throw new InvalidOperationException("The active SimBrief plan is incomplete.");
             if (altitude % 1000 != 0)
             {
-                if (flight.Sensors.AltitudeThousands == 1) SendInputEventPulse(7137654822702835693UL);
+                // The A320 mode command is a pulse, not the desired scale value.
+                if (flight.Sensors.AltitudeThousands == 1)
+                {
+                    SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_MODE_COMMAND)");
+                    await Task.Delay(500, flight.Cancellation.Token);
+                    if (_fullFlightAirborne != flight || flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround
+                        || Volatile.Read(ref flight.ClearedAltitude)?.Feet != altitude || flight.Sensors.GlideSlopeCaptured != 0) return;
+                }
                 SendFullFlightIndexedTarget(CopilotEvent.FullFlightSetAltitude, (uint)altitude, 1);
             }
-            await tablet.SetClearedAltitudeAsync(altitude, flight.Cancellation.Token, airborne: true);
+            if (flight.ArrivalIlsTune is { IsCompleted: false } tuning)
+            {
+                await Task.WhenAny(tuning);
+                if (_fullFlightAirborne != flight || flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround
+                    || Volatile.Read(ref flight.ClearedAltitude)?.Feet != altitude || flight.Sensors.GlideSlopeCaptured != 0) return;
+            }
+            bool StillCleared() => Volatile.Read(ref flight.ClearedAltitude)?.Feet == altitude;
+            await tablet.SetClearedAltitudeAsync(altitude, flight.Cancellation.Token, StillCleared);
+            if (!StillCleared()) return;
             if (_fullFlightAirborne != flight || flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround) return;
             if (flight.Sensors.GlideSlopeCaptured == 0 && !flight.LandingGuidanceVerified
                 && Volatile.Read(ref flight.ClearedAltitude)?.Feet == altitude)
@@ -315,7 +335,7 @@ internal sealed partial class CopilotService
             or IOException or InvalidOperationException or COMException)
         {
             if (_fullFlightAirborne != flight || flight.Stage == DepartureStage.Stopping) return;
-            AppLog.Write($"Full Flight FCU altitude: {ex}");
+            AppLog.Write($"Full Flight FCU target {altitude}, selected {flight.Sensors.SelectedAltitude:F0}, thousands {flight.Sensors.AltitudeThousands}: {ex}");
             flight.NextAltitudeRetry = DateTime.UtcNow.AddSeconds(5);
             flight.Status = $"Retrying FCU verification for the cleared altitude of {altitude:N0} ft.";
         }

@@ -4,6 +4,21 @@ namespace Msfs2024Ai.Copilot.FullFlight;
 
 internal static class A320AirborneFlows
 {
+    internal static bool ReachArrivalQnh(int level, double altitude, double selected,
+        bool approachCleared, double? distanceNm)
+    {
+        if (level <= 0) return false;
+        if (altitude <= level + 50) return true;
+        // MSFS may level off one FCU increment above the published transition.
+        return approachCleared && distanceNm is >= 0 and <= 30
+            && selected <= level + 100 && altitude <= level + 150;
+    }
+
+    internal static bool CanArmIls(bool tuned, bool localizer, bool cleared, double? distanceNm,
+        double courseError, bool armed, bool captured) =>
+        tuned && localizer && cleared && distanceNm is >= 1 and <= 23
+        && courseError <= 65 && !armed && !captured;
+
     // A lower ATC level can interrupt climb without starting the arrival.
     internal static bool CanEnterArrival(bool cruiseCompleted, double? distanceNm, double verticalSpeed,
         bool descentClearance, bool approachClearance) =>

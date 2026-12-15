@@ -143,7 +143,7 @@ internal sealed partial class A320TabletLoading
         AppLog.Write($"Full Flight verified FCU initial altitude {altitude.Value} ft from MSFS IFR clearance.");
     }
 
-    internal async Task SetClearedAltitudeAsync(int altitude, CancellationToken token, bool airborne = false)
+    internal async Task SetClearedAltitudeAsync(int altitude, CancellationToken token, Func<bool>? stillCleared = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(35));
@@ -151,19 +151,20 @@ internal sealed partial class A320TabletLoading
         var serializer = CreateSerializer();
         var expected = serializer.Serialize(new { airports = _airports });
         using var cockpit = await ConnectAsync(serializer, token).ConfigureAwait(false);
-        var action = (airborne ? "climb-fcu-altitude-" : "fcu-altitude-") + altitude.ToString(CultureInfo.InvariantCulture);
+        var action = (stillCleared != null ? "climb-fcu-altitude-" : "fcu-altitude-") + altitude.ToString(CultureInfo.InvariantCulture);
         var expression = BuildTabletExpression(expected, action, AtcCockpitControls);
         var consecutiveReadbacks = 0;
         for (var attempt = 1; attempt <= 95; attempt++)
         {
+            if (stillCleared?.Invoke() == false) return;
             var result = await EvaluateTabletAsync(cockpit, serializer, attempt, expression, token).ConfigureAwait(false);
             if (result == "ready")
             {
                 if (++consecutiveReadbacks >= 2) return;
             }
-            else if (result == "dialing") consecutiveReadbacks = 0;
+            else if (result is "dialing" or "scaling") consecutiveReadbacks = 0;
             else break;
-            await Task.Delay(180, token).ConfigureAwait(false);
+            await Task.Delay(result == "scaling" ? 800 : 180, token).ConfigureAwait(false);
         }
         throw new InvalidOperationException($"Could not verify the FCU at the cleared altitude of {altitude} ft.");
     }
@@ -408,9 +409,10 @@ internal sealed partial class A320TabletLoading
             const scale = sim("L:INI_ALTITUDE_STATE", "number");
             const thousands = Math.abs(current - target) >= 1000 && target % 1000 === 0;
             if ((scale === 1) !== thousands) {
-                // Airborne fine increments are selected by the native FCU input event.
-                if (!action.startsWith("climb-fcu-altitude-") || target % 1000 === 0)
-                    SimVar.SetSimVarValue("L:INI_FCU_ALTITUDE_MODE_COMMAND", "number", thousands ? 1 : 0);
+                // Wait for scale readback before turning the dial. Allow the previous pulse to settle.
+                if (!sim("L:INI_FCU_ALTITUDE_MODE_COMMAND", "number"))
+                    SimVar.SetSimVarValue("L:INI_FCU_ALTITUDE_MODE_COMMAND", "number", 1);
+                return "scaling";
             } else {
                 const knob = current < target ? "L:INI_ALTITUDE_DIAL_UP_COMMAND" : "L:INI_ALTITUDE_DIAL_DN_COMMAND";
                 if (!sim(knob, "number")) SimVar.SetSimVarValue(knob, "number", 1);

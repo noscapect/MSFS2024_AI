@@ -54,7 +54,13 @@ internal sealed partial class CopilotService
         if (distance is >= 0 and <= 30)
             SetFullFlightArrivalSpeed(flight, data, ArrivalSpeedTarget(state, data.LandingWeightKg, distance.Value), now);
 
-        if (flight.ArrivalIls == null) LoadFullFlightArrivalIls(flight, runway, now);
+        if ((data.CaptainLs == 0 || data.FirstOfficerLs == 0) && now >= flight.NextLsCommand)
+        {
+            flight.NextLsCommand = now.AddSeconds(5);
+            if (data.CaptainLs == 0) SendA320FlightCommand("1 (>L:INI_LS_CAPTAIN)");
+            if (data.FirstOfficerLs == 0) SendA320FlightCommand("1 (>L:INI_LS_FO)");
+        }
+        if (flight.ArrivalIls == null && flight.PendingAltitude == 0) LoadFullFlightArrivalIls(flight, runway, now);
         if (flight.ArrivalIls is not { } ils)
         {
             flight.Status = $"Loading ILS {runway} from simulator navdata.";
@@ -70,12 +76,29 @@ internal sealed partial class CopilotService
         if (ilsTuned && !flight.ArrivalRadioVerified)
             AppendDashboardLog($"Full Flight verified ILS {runway} on both radios at {ils.FrequencyHz / 1e6:F2} MHz.");
         flight.ArrivalRadioVerified = ilsTuned;
-        if (!ilsTuned && data.GlideSlopeCaptured == 0) AdvanceFullFlightRadioTuning(flight, ils, now);
+        if (!ilsTuned && data.GlideSlopeCaptured == 0)
+        {
+            // Use the simulator receivers independently of the MCDU connection.
+            // Only retune mismatched receivers and wait for actual NAV readbacks.
+            if (now >= flight.NextRadioFallback)
+            {
+                flight.NextRadioFallback = now.AddSeconds(10);
+                if (!TunedToIls(state.Nav1ActiveFrequencyMhz, ils.FrequencyHz))
+                    SendA320FlightCommand($"{ils.FrequencyHz} (>K:NAV1_RADIO_SET_HZ)");
+                if (!TunedToIls(state.Nav2ActiveFrequencyMhz, ils.FrequencyHz))
+                    SendA320FlightCommand($"{ils.FrequencyHz} (>K:NAV2_RADIO_SET_HZ)");
+                AppLog.Write($"Full Flight ILS {runway} target {ils.FrequencyHz} Hz, NAV1/2 {state.Nav1ActiveFrequencyMhz:F2}/{state.Nav2ActiveFrequencyMhz:F2} MHz.");
+                if (flight.NextIlsTune == default) flight.NextIlsTune = now.AddSeconds(2);
+            }
+            if (flight.PendingAltitude == 0) AdvanceFullFlightRadioTuning(flight, ils, now);
+        }
 
         var courseError = Math.Abs(TaxiPosition.Turn(data.MagneticHeading, ils.Course));
         var signal = state.Nav1HasLocalizer && state.Nav1HasGlideslope;
-        if (ilsTuned && state.Nav1HasLocalizer && (approach != null || landing != null) && distance is >= 1 and <= 23 && courseError <= 65
-            && !flight.ApproachCommanded && !data.ApproachArmed && !data.IlsCaptured)
+        // APPR arms both LOC and G/S. A separate LOC toggle could cancel capture.
+        if (A320AirborneFlows.CanArmIls(ilsTuned, state.Nav1HasLocalizer, approach != null || landing != null,
+                distance, courseError, data.ApproachArmed, data.IlsCaptured)
+            && !flight.ApproachCommanded)
         {
             flight.ApproachCommanded = true;
             SendA320FlightCommand("1 (>L:AP7_BUTTON)");

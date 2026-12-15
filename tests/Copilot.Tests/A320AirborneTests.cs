@@ -9,6 +9,27 @@ namespace Copilot.Tests;
 public sealed class A320AirborneTests
 {
     [TestMethod]
+    public void ArrivalQnhAllowsOneHundredFootOffsetOnlyOnClearedApproach()
+    {
+        Assert.IsTrue(A320AirborneFlows.ReachArrivalQnh(4000, 4109, 4100, true, 6.7));
+        Assert.IsFalse(A320AirborneFlows.ReachArrivalQnh(4000, 4109, 4100, false, 6.7));
+        Assert.IsFalse(A320AirborneFlows.ReachArrivalQnh(4000, 5100, 4100, true, 6.7));
+        Assert.IsFalse(A320AirborneFlows.ReachArrivalQnh(4000, 4100, 4100, true, 50));
+        Assert.IsTrue(A320AirborneFlows.ReachArrivalQnh(4000, 4010, 3000, false, null));
+    }
+
+    [TestMethod]
+    public void ApproachNeedsTunedLocalizerAndClearanceAndDoesNotToggleAnArmedApproach()
+    {
+        Assert.IsTrue(A320AirborneFlows.CanArmIls(true, true, true, 14, 30, false, false));
+        Assert.IsFalse(A320AirborneFlows.CanArmIls(false, true, true, 14, 30, false, false));
+        Assert.IsFalse(A320AirborneFlows.CanArmIls(true, false, true, 14, 30, false, false));
+        Assert.IsFalse(A320AirborneFlows.CanArmIls(true, true, false, 14, 30, false, false));
+        Assert.IsFalse(A320AirborneFlows.CanArmIls(true, true, true, 14, 30, true, false));
+        Assert.IsFalse(A320AirborneFlows.CanArmIls(true, true, true, 14, 30, false, true));
+    }
+
+    [TestMethod]
     public void EarlyDescentClearanceDoesNotStartApproachDuringClimb()
     {
         Assert.IsFalse(A320AirborneFlows.CanEnterArrival(false, 83.8, 1200, true, true));

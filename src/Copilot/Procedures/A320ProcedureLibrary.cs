@@ -103,7 +103,7 @@ internal static class A320ProcedureLibrary
         bool fallbackReached,
         int maximumSpeedKnots) =>
         ApproachDistanceReached(state, maximumDistanceNm)
-        || fallbackReached;
+        || (!(state.ApproachDistanceToTouchdownNm is > 0) && fallbackReached);
 
     private static bool ApproachGearGateReached(AircraftState state) =>
         state.IndicatedAirspeedKnots <= state.ApproachGearSpeedKnots

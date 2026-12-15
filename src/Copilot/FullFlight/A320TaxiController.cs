@@ -1,3 +1,5 @@
+using Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
+
 namespace Msfs2024Ai.Copilot.FullFlight;
 
 internal readonly record struct TaxiControl(double Steering, double Throttle, double Brake, bool AtHold, string? Error);
@@ -8,10 +10,13 @@ internal sealed class A320TaxiController(A320TaxiRoute route, bool runwayEntry =
     private const double CornerTaxiKnots = 10;
     private const double NarrowTaxiKnots = 4;
     private const double HardTaxiLimitKnots = StraightTaxiKnots + 4;
+    private const double BaseThrustLimit = 0.13;
     private readonly double[] _cornerSpeeds = BuildCornerSpeeds(route.Legs);
     private int _leg;
     private DateTime? _lastProgress;
     private double _bestRemaining = double.MaxValue;
+    private double _rollingThrustBoost;
+    private DateTime? _lastThrustUpdate;
 
     // iniBuilds A320 V2 reports positive nose-wheel angle for a negative steering-axis command.
     public static int SteeringAxis(double rightward) => (int)Math.Round(-16383 * TaxiPosition.Clamp(rightward, -1, 1));
@@ -70,7 +75,17 @@ internal sealed class A320TaxiController(A320TaxiRoute route, bool runwayEntry =
         var steering = TaxiPosition.Clamp(wheelAngle / (75 * Math.PI / 180), -0.75, 0.75);
         var targetSpeed = TargetSpeed((1 - proportion) * current.Length, remaining, Math.Abs(turn));
         var error = targetSpeed - speed;
-        var throttle = error > 1 ? TaxiPosition.Clamp(error * 0.009 + 0.035, 0.04, 0.13) : 0;
+        var throttle = error > 1 ? TaxiPosition.Clamp(error * 0.009 + 0.035, 0.04, BaseThrustLimit) : 0;
+        var seconds = _lastThrustUpdate.HasValue ? TaxiPosition.Clamp((now - _lastThrustUpdate.Value).TotalSeconds, 0, 0.5) : 0;
+        _lastThrustUpdate = now;
+        if (!runwayEntry && speed >= 2.5 && targetSpeed > CornerTaxiKnots && Math.Abs(turn) <= 8 && error > 1)
+        {
+            // Increase thrust for a persistent speed deficit and taper the boost as speed catches up.
+            var boostLimit = Math.Min(A320TaxiThrottle.MaximumRollingDemand - BaseThrustLimit, (error - 1) * 0.025);
+            _rollingThrustBoost = TaxiPosition.Clamp(_rollingThrustBoost + (error - 2.5) * seconds * 0.0025, 0, boostLimit);
+            throttle += _rollingThrustBoost;
+        }
+        else _rollingThrustBoost = 0;
         var brake = error < -0.7 ? TaxiPosition.Clamp((-error - 0.4) * 0.10, 0.08, 0.70) : 0;
         return new TaxiControl(steering, throttle, brake, false, null);
     }

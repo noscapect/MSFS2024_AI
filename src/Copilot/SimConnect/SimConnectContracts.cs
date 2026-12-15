@@ -526,6 +526,8 @@ internal enum CopilotEvent
     FullFlightEngine1AntiIce = 26,
     FullFlightEngine2AntiIce = 27,
     FullFlightBaroStandard = 28,
+    FullFlightSetAltitude = 29,
+    FullFlightSetSpeed = 30,
     GsxExternalSystemSet = 400,
     GsxExternalSystemToggle = 401
 }
@@ -557,6 +559,7 @@ internal struct AircraftData
     public double OnGround;
     public double GroundSpeed;
     public double LongitudinalVelocity;
+    public double TrueHeading;
     public double MagneticHeading;
     public double Engine1Combustion;
     public double Engine2Combustion;

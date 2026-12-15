@@ -12,7 +12,7 @@ namespace Msfs2024Ai.Copilot;
 
 internal sealed partial class CopilotService
 {
-    private enum DepartureStage { Holding, Lineup, CheckingAxes, Stabilizing, Roll, InitialClimb, Managed, Cruise, Stopping }
+    private enum DepartureStage { Holding, Lineup, CheckingAxes, Stabilizing, Roll, InitialClimb, Rejoining, Managed, Cruise, GoAround, Stopping }
 
     private sealed class FullFlightAirborne(ImportedFlightPlan plan, A320TaxiThrottle throttle, A320TaxiFacilities facilities)
     {
@@ -35,7 +35,10 @@ internal sealed partial class CopilotService
         public A320TabletLoading.TakeoffAuthority? Authority;
         public bool RequestedClearance, ControlsOwned, ClimbDetentCommanded, TakeoffCommitted;
         public bool RotationStarted, BarometersVerified;
+        public bool ResumedInFlight;
         public DateTime NeutralAxesSince;
+        public bool AntiIceDemand;
+        public DateTime? WaitingForIce;
         public double V1, Vr, V2, RollStart, CruiseHeading;
         public bool UsingRollRudder;
         public bool LimitingClimbSpeed, ClimbDetentVerified;
@@ -46,7 +49,22 @@ internal sealed partial class CopilotService
         public double LastRollHeading, LastCrossTrack, RollYawRate, RollLateralSpeed;
         public DateTime LastRollSample;
         public DateTime? LineupPowerSince, ApLostSince, CruiseStableSince;
-        public int ClearedAltitude, AppliedAltitude, PendingAltitude;
+        public A320TabletLoading.AltitudeClearance? ClearedAltitude;
+        public int AppliedAltitude, PendingAltitude;
+        public bool DescentStarted;
+        public bool ArrivalBaroTransitionReached;
+        public int ArrivalAtcQnh, VerifiedArrivalQnh;
+        public A320TabletLoading.ArrivalClearance? ApproachClearance, LandingClearance, ArrivalVector;
+        public Task<A320TabletLoading.ArrivalIls>? ArrivalIlsLookup;
+        public A320TabletLoading.ArrivalIls? ArrivalIls;
+        public Task? ArrivalIlsTune;
+        public DateTime NextIlsLookup, NextIlsTune, LastApproachSpeed, LastArrivalVector, LastSecondAutopilot;
+        public int LastArrivalSpeedTarget;
+        public bool LandingGuidanceVerified, TouchdownVerified, ApproachCommanded, ArrivalRadioVerified;
+        public double GoAroundStartAltitude;
+        public bool GoAroundClimbVerified;
+        public bool SchipholVorCleared, GuardingSchipholVor;
+        public DateTime LastSchipholVorHeadingPull;
         public DateTime AltitudeSetBy, ApRequested, NavLostSince, CruiseDeviationSince, NextAltitudeRetry;
     }
 
@@ -60,6 +78,38 @@ internal sealed partial class CopilotService
         && !_completedProcedureIds.Contains(A320ProcedureLibrary.TakeoffAndClimb.Id)
         && _procedureSession.ActiveFlightPlan is { } plan
         && FullFlightSession.PlanBlocker(plan, state, now) == null && A320NativeSimBrief.MatchesTabletAirports(state, plan);
+
+    private bool CanResumeFullFlightAirborne(AircraftState state, DateTime now) =>
+        state.IsA320NeoV2 && !state.OnGround && state.Engine1Running && state.Engine2Running
+        && state.AtcClearedIfr && !state.SayIntentionsAtcActive && state.FlapsAtDetent(0)
+        && _completedProcedureIds.Contains(A320ProcedureLibrary.BeforeTakeoff.Id)
+        && _procedureSession.ActiveFlightPlan is { CruiseAltitudeFeet: > 0, GeneratedUtc: { } generated } plan
+        && generated >= now.AddHours(-24) && A320NativeSimBrief.MatchesTabletAirports(state, plan);
+
+    private void BeginFullFlightAirborneResume(ImportedFlightPlan plan)
+    {
+        if (Connection is not { } connection || _state is not { } state || !CanResumeFullFlightAirborne(state, DateTime.UtcNow)) return;
+        var throttle = A320TaxiThrottle.Load();
+        if (throttle == null || !throttle.CalibratedForTakeoff)
+        {
+            _fullFlight.Stop("The A320 throttle calibration could not be verified.");
+            return;
+        }
+        var flight = new FullFlightAirborne(plan, throttle, new A320TaxiFacilities())
+        {
+            Stage = DepartureStage.Rejoining, ResumedInFlight = true,
+            Status = "Verifying AP1 and the live flight before resuming."
+        };
+        _fullFlightAirborne = flight;
+        _fullFlight.AcceptPlan(plan);
+        _fullFlight.Stop(flight.Status);
+        try { RegisterFullFlightAirborne(connection); }
+        catch (COMException ex)
+        {
+            AppLog.Write($"Full Flight airborne resume registration: {ex}");
+            EndFullFlightAirborne("Could not register the A320 flight controls. Control returned.", abort: true);
+        }
+    }
 
     private void BeginFullFlightTakeoff(ImportedFlightPlan plan, A320TaxiFacilities? verifiedFacilities = null,
         TaxiPosition? verifiedHold = null)
@@ -83,19 +133,8 @@ internal sealed partial class CopilotService
         _fullFlight.Stop(flight.Status);
         try
         {
-            EnsureFullFlightGroundControls(connection);
-            if (!ReferenceEquals(_airborneRegistration, connection))
-            {
-                A320FlightSensors.Register(connection);
-                connection.MapClientEventToSimEvent(CopilotEvent.FullFlightElevator, "AXIS_ELEVATOR_SET");
-                connection.MapClientEventToSimEvent(CopilotEvent.FullFlightAileron, "AXIS_AILERONS_SET");
-                connection.MapClientEventToSimEvent(CopilotEvent.FullFlightRudder, "AXIS_RUDDER_SET");
-                connection.MapClientEventToSimEvent(CopilotEvent.FullFlightEngine1AntiIce, "ANTI_ICE_SET_ENG1");
-                connection.MapClientEventToSimEvent(CopilotEvent.FullFlightEngine2AntiIce, "ANTI_ICE_SET_ENG2");
-                _airborneRegistration = connection;
-            }
+            RegisterFullFlightAirborne(connection);
             if (verifiedFacilities == null) flight.Facilities.Request(connection, plan.OriginIcao);
-            A320FlightSensors.SetUpdates(connection, true);
             AppendDashboardLog($"Full Flight is verifying the hold for runway {plan.OriginRunway} before Flow 6.");
         }
         catch (COMException ex)
@@ -103,6 +142,24 @@ internal sealed partial class CopilotService
             AppLog.Write($"Full Flight takeoff registration: {ex}");
             EndFullFlightAirborne("Could not register the A320 flight controls. Control returned.", abort: true);
         }
+    }
+
+    private void RegisterFullFlightAirborne(SimConnect connection)
+    {
+        EnsureFullFlightGroundControls(connection);
+        if (!ReferenceEquals(_airborneRegistration, connection))
+        {
+            A320FlightSensors.Register(connection);
+            connection.MapClientEventToSimEvent(CopilotEvent.FullFlightElevator, "AXIS_ELEVATOR_SET");
+            connection.MapClientEventToSimEvent(CopilotEvent.FullFlightAileron, "AXIS_AILERONS_SET");
+            connection.MapClientEventToSimEvent(CopilotEvent.FullFlightRudder, "AXIS_RUDDER_SET");
+            connection.MapClientEventToSimEvent(CopilotEvent.FullFlightEngine1AntiIce, "ANTI_ICE_SET_ENG1");
+            connection.MapClientEventToSimEvent(CopilotEvent.FullFlightEngine2AntiIce, "ANTI_ICE_SET_ENG2");
+            connection.MapClientEventToSimEvent(CopilotEvent.FullFlightSetAltitude, "AP_ALT_VAR_SET_ENGLISH");
+            connection.MapClientEventToSimEvent(CopilotEvent.FullFlightSetSpeed, "AP_SPD_VAR_SET");
+            _airborneRegistration = connection;
+        }
+        A320FlightSensors.SetUpdates(connection, true);
     }
 
     private void AdvanceFullFlightAirborne(AircraftState state, DateTime now)
@@ -126,9 +183,39 @@ internal sealed partial class CopilotService
             StopAirborneAutomation(flight, "Aircraft or procedure conditions changed.");
             return;
         }
-        if (flight.Stage == DepartureStage.Stopping || flight.LastFrame == default) return;
+        if (flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround) return;
+        if (flight.Stage == DepartureStage.Rejoining)
+        {
+            if (flight.LastFrame == default && now - flight.Since <= TimeSpan.FromSeconds(8)) return;
+            if (flight.LastFrame == default || !state.AtcClearedIfr || !data.CanResumeManagedFlight)
+            {
+                StopAirborneAutomation(flight, "Airborne resume requires live AP1, managed heading, clean flaps and IFR clearance.");
+                return;
+            }
+            flight.AppliedAltitude = (int)Math.Round(data.SelectedAltitude);
+            flight.DescentStarted = data.VerticalSpeed < -300 && data.Altitude - data.SelectedAltitude > 250;
+            flight.CruiseHeading = data.Heading;
+            flight.ClimbDetentVerified = data.ClimbDetent;
+            flight.V1 = data.V1;
+            flight.Vr = data.Vr;
+            flight.V2 = data.V2;
+            SetDepartureStage(flight, DepartureStage.Managed, "Reconnecting to built-in ATC.", now);
+            if (!_completedProcedureIds.Contains(A320ProcedureLibrary.Cruise.Id))
+                StartProcedure(_completedProcedureIds.Contains(A320ProcedureLibrary.TakeoffAndClimb.Id)
+                    ? A320AirborneFlows.Cruise : A320AirborneFlows.TakeoffAndClimb);
+            flight.TakeoffCommitted = flight.RotationStarted = true;
+            _ = ResumeFullFlightAirborneAtcAsync(flight);
+            return;
+        }
+        if (flight.LastFrame == default) return;
         if (Volatile.Read(ref flight.AtcError) is { } atcError)
         {
+            if (flight.DescentStarted && !flight.TouchdownVerified && data.OnGround == 0
+                && atcError.IndexOf("go around", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                BeginFullFlightGoAround(flight, atcError, now);
+                return;
+            }
             StopAirborneAutomation(flight, atcError);
             return;
         }
@@ -172,8 +259,7 @@ internal sealed partial class CopilotService
                         StopAirborneAutomation(flight, $"Only {remaining:F0} m of runway remains from this lineup.");
                         return;
                     }
-                    SetFullFlightAntiIce(flight, now);
-                    if (!data.IceProtectionSet) return;
+                    if (!SetFullFlightAntiIce(flight, now)) return;
                     flight.Status = $"Calculating takeoff performance for {available:N0} m of runway.";
                     if (flight.IntersectionPerformance == null)
                     {
@@ -211,12 +297,11 @@ internal sealed partial class CopilotService
             }
             if (flight.Entry.Route != null) state.BeforeTakeoffHoldEligible = true;
             state.FullFlightTakeoffBriefed = true;
-            state.FullFlightAntiIceSet = data.IceProtectionSet;
+            state.FullFlightAntiIceSet = SetFullFlightAntiIce(flight, now);
             state.TakeoffClearanceReceived = flight.Authority != null;
             var step = _procedureRunner.CurrentStep?.Id;
             if (flight.Entry.Route == null)
             {
-                SetFullFlightAntiIce(flight, now);
                 var beforeTakeoffReady = state.TcasAltitudeReportingOn == true && state.TcasMode is >= 1.9 and <= 2.1
                     && state.NoseLightSelectorPosition is >= -0.1 and <= 0.1
                     && state.LeftLandingLightSelectorPosition is >= -0.1 and <= 0.1
@@ -236,11 +321,16 @@ internal sealed partial class CopilotService
                 BeginRunwayStabilization(flight, data, now);
                 return;
             }
-            if (step == "fo-engine-anti-ice") SetFullFlightAntiIce(flight, now);
+
             if (step == "fo-takeoff-clearance") RequestFullFlightTakeoffClearance(flight);
             if (_procedureRunner.Definition == A320AirborneFlows.BeforeTakeoff && _procedureRunner.Status == ProcedureStatus.Completed)
             {
-                if (flight.Authority == null || !data.IceProtectionSet || !data.ValidPerformance
+                if (!state.FullFlightAntiIceSet)
+                {
+                    flight.Status = "Verifying both engine anti-ice switches before lineup.";
+                    return;
+                }
+                if (flight.Authority == null || !data.ValidPerformance
                     || data.V1 != flight.V1 || data.Vr != flight.Vr || data.V2 != flight.V2)
                 {
                     StopAirborneAutomation(flight, "Takeoff clearance or configuration changed before runway entry.");
@@ -262,9 +352,18 @@ internal sealed partial class CopilotService
         state.FullFlightRotationStarted = flight.RotationStarted;
         if (flight.Stage is DepartureStage.InitialClimb or DepartureStage.Managed or DepartureStage.Cruise)
         {
+            var clearance = Volatile.Read(ref flight.ClearedAltitude);
+            flight.DescentStarted |= A320AirborneFlows.CanEnterArrival(
+                _completedProcedureIds.Contains(A320ProcedureLibrary.Cruise.Id),
+                state.ApproachDistanceToTouchdownNm, data.VerticalSpeed,
+                clearance?.Descent == true, Volatile.Read(ref flight.ApproachClearance) != null)
+                || IsResumedArrival(flight, state);
+            if (flight.DescentStarted && flight.Stage == DepartureStage.Cruise)
+                SetDepartureStage(flight, DepartureStage.Managed, "Following the arrival.", now);
             VerifyFullFlightBarometers(flight, state, now);
             state.FullFlightFlapsClean = data.FlapsClean && state.FlapsAtDetent(0);
-            AdvanceManagedDeparture(flight, state, now);
+            if (!flight.TouchdownVerified) AdvanceManagedDeparture(flight, state, now);
+            if (_fullFlightAirborne == flight && flight.DescentStarted) AdvanceFullFlightArrival(flight, state, now);
         }
     }
 
@@ -310,13 +409,15 @@ internal sealed partial class CopilotService
                 await tablet.SetClearedAltitudeAsync(clearance.InitialAltitude, token);
             if (_fullFlightAirborne != flight || flight.Stage != DepartureStage.Holding) return;
             flight.Authority = clearance;
-            flight.ClearedAltitude = flight.AppliedAltitude = clearance.InitialAltitude;
+            flight.ClearedAltitude = new A320TabletLoading.AltitudeClearance(clearance.InitialAltitude);
+            flight.AppliedAltitude = clearance.InitialAltitude;
             _takeoffClearanceReceived = true;
             AppendDashboardLog($"Full Flight verified takeoff clearance for runway {clearance.Runway} and initial altitude {clearance.InitialAltitude:N0} ft.");
-            await tablet.MonitorClimbAtcAsync(clearance,
+            await tablet.MonitorAirborneAtcAsync(clearance,
                 altitude => Volatile.Write(ref flight.ClearedAltitude, altitude),
                 instruction => Volatile.Write(ref flight.AtcError, $"ATC issued an instruction outside Full Flight's managed departure: {instruction}"),
-                token);
+                token, flight.Plan.DestinationIcao == "EHAM" ? () => Volatile.Write(ref flight.SchipholVorCleared, true) : null,
+                qnh => Volatile.Write(ref flight.ArrivalAtcQnh, qnh), arrival => ApplyArrivalClearance(flight, arrival));
         }
         catch (Exception ex) when (ex is HttpRequestException or WebSocketException or OperationCanceledException or IOException or InvalidOperationException)
         {
@@ -326,16 +427,23 @@ internal sealed partial class CopilotService
         }
     }
 
-    private void SetFullFlightAntiIce(FullFlightAirborne flight, DateTime now)
+    private bool SetFullFlightAntiIce(FullFlightAirborne flight, DateTime now)
     {
         var data = flight.Sensors;
-        if (data.IceProtectionSet || now - flight.LastIceCommand < TimeSpan.FromSeconds(4)) return;
+        // Avoid cycling the switches when the OAT fluctuates around 10 C in rain.
+        flight.AntiIceDemand = data.IceProtectionRequired || (flight.AntiIceDemand && data.Oat <= 11
+            && (data.InCloud != 0 || ((int)data.Precipitation & 12) != 0));
+        var first = (data.Engine1AntiIce != 0) == flight.AntiIceDemand;
+        var second = (data.Engine2AntiIce != 0) == flight.AntiIceDemand;
+        if (_state is { } state) state.FullFlightAntiIceSet = first && second;
+        if (first && second) return true;
+        if (now - flight.LastIceCommand < TimeSpan.FromSeconds(4)) return false;
         flight.LastIceCommand = now;
-        var newState = data.IceProtectionRequired ? 1u : 0u;
-        if ((data.Engine1AntiIce != 0) != data.IceProtectionRequired)
-            SendFullFlightPushbackEvent(CopilotEvent.FullFlightEngine1AntiIce, newState);
-        if ((data.Engine2AntiIce != 0) != data.IceProtectionRequired)
-            SendFullFlightPushbackEvent(CopilotEvent.FullFlightEngine2AntiIce, newState);
+        var newState = flight.AntiIceDemand ? 1u : 0u;
+        if (!first) SendFullFlightPushbackEvent(CopilotEvent.FullFlightEngine1AntiIce, newState);
+        if (!second) SendFullFlightPushbackEvent(CopilotEvent.FullFlightEngine2AntiIce, newState);
+        AppLog.Write($"Full Flight {flight.Stage}: requested engine anti-ice {newState}, OAT {data.Oat:F2} C, readback {data.Engine1AntiIce}/{data.Engine2AntiIce}.");
+        return false;
     }
 
     private void OnFullFlightAirborneSensors(A320FlightSensors data, DateTime now)
@@ -347,10 +455,20 @@ internal sealed partial class CopilotService
         flight.LastControl = now;
         try
         {
-            if (flight.Stage == DepartureStage.Holding) return;
+            if (flight.Stage is DepartureStage.Holding or DepartureStage.Rejoining) return;
             if (flight.Stage == DepartureStage.Stopping)
             {
                 StopOnRunway(flight, data, now);
+                return;
+            }
+            if (flight.TouchdownVerified || data.OnGround != 0 && flight.LandingGuidanceVerified)
+            {
+                RollOutFullFlightLanding(flight, data, now);
+                return;
+            }
+            if (flight.Stage == DepartureStage.GoAround)
+            {
+                FlyFullFlightGoAround(flight, data, now);
                 return;
             }
             if (!data.ValidFlightParameters || !data.WarningsClear)
@@ -394,6 +512,8 @@ internal sealed partial class CopilotService
             SetDepartureStage(flight, DepartureStage.InitialClimb, "Flying the initial climb and verifying AP1.", now);
             return;
         }
+        if (flight.Stage is DepartureStage.Lineup or DepartureStage.CheckingAxes)
+            SetFullFlightAntiIce(flight, now);
         if (flight.Stage == DepartureStage.Lineup)
         {
             if (elapsed > 210 || flight.Authority == null || !data.TaxiThrust || data.GroundSpeed > 10)
@@ -436,10 +556,31 @@ internal sealed partial class CopilotService
         if (flight.Stage == DepartureStage.Stabilizing)
         {
             SendTaxiGroundControls(0, 1);
-            if (elapsed > 16 || data.GroundSpeed > 0.5 || !A320TakeoffTracking.Aligned(crossTrack, headingError)
-                || !data.IceProtectionSet)
+            if (data.GroundSpeed > 0.5 || !A320TakeoffTracking.Aligned(crossTrack, headingError))
             {
-                StopAirborneAutomation(flight, "Engine stabilization or takeoff configuration did not verify.");
+                StopAirborneAutomation(flight, $"Runway position changed: {data.GroundSpeed:F2} kt, offset {crossTrack:F1} m, heading error {headingError:F1} degrees.");
+                return;
+            }
+            if (!SetFullFlightAntiIce(flight, now))
+            {
+                SendFlightThrottle(flight.Throttle.Commands(0));
+                flight.WaitingForIce ??= now;
+                flight.Status = "Holding brakes while correcting engine anti-ice.";
+                if (now - flight.WaitingForIce.Value > TimeSpan.FromSeconds(30))
+                    StopAirborneAutomation(flight, $"Engine anti-ice did not respond after retries. Readback {data.Engine1AntiIce}/{data.Engine2AntiIce}.");
+                return;
+            }
+            if (flight.WaitingForIce.HasValue)
+            {
+                flight.WaitingForIce = null;
+                flight.Since = now;
+                elapsed = 0;
+                flight.Status = "Holding brakes while both engines stabilize.";
+                AppendDashboardLog("Full Flight verified both engine anti-ice switches. Resuming engine stabilization.");
+            }
+            if (elapsed > 16)
+            {
+                StopAirborneAutomation(flight, $"Engine stabilization timed out. N1 {data.N1First:F1}/{data.N1Second:F1}%, brakes {data.LeftBrake:P0}/{data.RightBrake:P0}.");
                 return;
             }
             if (data.LeftBrake < 0.5 || data.RightBrake < 0.5) return;

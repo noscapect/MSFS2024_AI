@@ -9,9 +9,27 @@ namespace Copilot.Tests;
 public sealed class A320AirborneTests
 {
     [TestMethod]
+    public void EarlyDescentClearanceDoesNotStartApproachDuringClimb()
+    {
+        Assert.IsFalse(A320AirborneFlows.CanEnterArrival(false, 83.8, 1200, true, true));
+        Assert.IsFalse(A320AirborneFlows.CanEnterArrival(false, 83.8, -900, true, false));
+        Assert.IsFalse(A320AirborneFlows.CanEnterArrival(false, 30, 1200, false, true));
+        Assert.IsTrue(A320AirborneFlows.CanEnterArrival(false, 30, -900, true, false));
+        Assert.IsTrue(A320AirborneFlows.CanEnterArrival(true, 85, 0, true, false));
+        Assert.IsFalse(A320AirborneFlows.CanEnterArrival(true, 85, 0, false, false));
+        var state = new Msfs2024Ai.Copilot.AircraftState { Title = "A320neo V2", IndicatedAltitudeFeet = 9755,
+            IndicatedAirspeedKnots = 222, ApproachDistanceToTouchdownNm = 83.8 };
+        var gate = A320ProcedureLibrary.ApproachAndLanding.Steps.Single(step => step.Id == "approach-config-start");
+        Assert.IsFalse(gate.IsComplete(state));
+        state.ApproachDistanceToTouchdownNm = 15;
+        Assert.IsTrue(gate.IsComplete(state));
+    }
+
+    [TestMethod]
     public void FullFlightUsesRegularChecklistIdentifiersWithAutomaticVerification()
     {
-        var fullFlight = new[] { A320AirborneFlows.BeforeTakeoff, A320AirborneFlows.TakeoffAndClimb, A320AirborneFlows.Cruise };
+        var fullFlight = new[] { A320AirborneFlows.BeforeTakeoff, A320AirborneFlows.TakeoffAndClimb, A320AirborneFlows.Cruise,
+            A320AirborneFlows.DescentPreparation, A320AirborneFlows.ApproachAndLanding };
         foreach (var flow in fullFlight)
         {
             var regular = A320AirborneFlows.RegularFlow(flow)!;
@@ -20,6 +38,40 @@ public sealed class A320AirborneTests
             Assert.IsTrue(flow.IsFullyAutomated);
         }
         Assert.IsTrue(A320ProcedureLibrary.BeforeTakeoff.ManualStepCount > 0);
+    }
+
+    [TestMethod]
+    [DataRow("KLM 1701, cleared ILS runway 06 approach.", true, "06", -1, false)]
+    [DataRow("KLM 1701, runway 18 right, cleared to land.", true, "18R", -1, true)]
+    [DataRow("KLM 1701, turn left heading 055.", true, null, 55, false)]
+    [DataRow("KLM 1701, fly heading 360.", true, null, 0, false)]
+    [DataRow("KLM 1701, turn left heading 055.", false, null, -1, false)]
+    [DataRow("KLM 1701, expect ILS runway 06 approach.", true, null, -1, false)]
+    [DataRow("KLM 1701, runway 06, go around.", true, null, -1, false)]
+    public void InterpretsTheArrivalControllerInstruction(string text, bool descending, string? runway, int heading, bool landing)
+    {
+        var clearance = A320TabletLoading.ReadArrivalClearance(text, descending);
+        Assert.AreEqual(runway, clearance?.Runway);
+        Assert.AreEqual(heading, clearance?.Heading ?? -1);
+        Assert.AreEqual(landing, clearance?.Land ?? false);
+        if (runway == null && heading < 0) Assert.IsNull(clearance);
+    }
+
+    [TestMethod]
+    public void ReadsTheAltitudeAssignedWithTheIlsClearance()
+    {
+        Assert.AreEqual(3300, A320TabletLoading.ReadArrivalAltitude(
+            "KLM 1701, maintain 3,300 feet until established, cleared ILS runway 06 approach.", 4000));
+        Assert.IsNull(A320TabletLoading.ReadArrivalAltitude("KLM 1701, maintain 3,300 feet.", 4000));
+    }
+
+    [TestMethod]
+    public void CleanArrivalSpeedTargetProvidesTimeToReachFlapExtensionSpeed()
+    {
+        var state = new Msfs2024Ai.Copilot.AircraftState { Title = "A320neo V2", FlapsHandleIndex = 0 };
+        Assert.AreEqual(220, Msfs2024Ai.Copilot.CopilotService.ArrivalSpeedTarget(state, 62000, 25));
+        Assert.AreEqual(state.EffectiveApproachFlaps1SpeedKnots - 10,
+            Msfs2024Ai.Copilot.CopilotService.ArrivalSpeedTarget(state, 62000, 20));
     }
 
     [DataTestMethod]
@@ -55,6 +107,15 @@ public sealed class A320AirborneTests
     [DataRow("KLM 1791, expect flight level 320 in ten minutes.", 0)]
     public void ParsesClearanceWithoutTreatingAnExpectedLevelAsAuthority(string message, int altitude) =>
         Assert.AreEqual(altitude, A320TabletLoading.ReadClimbAltitude(message) ?? 0);
+
+    [TestMethod]
+    [DataRow("KLM 1701, descend and maintain 2,000 ft.", 2000)]
+    [DataRow("KLM 1701, descend to flight level 70.", 7000)]
+    [DataRow("KLM 1701, expect descent to flight level 70.", 0)]
+    [DataRow("KLM 1701, expect to descend to flight level 70.", 0)]
+    [DataRow("KLM 1701, descend via HELEN Two Alpha.", 0)]
+    public void ReadsAnExplicitDescentClearance(string message, int altitude) =>
+        Assert.AreEqual(altitude, A320TabletLoading.ReadDescentAltitude(message) ?? 0);
 
     [TestMethod]
     [DataRow(50)]
@@ -126,6 +187,19 @@ public sealed class A320AirborneTests
     }
 
     [TestMethod]
+    public void AirborneResumeRequiresTheAircraftToAlreadyBeInManagedFlight()
+    {
+        var sensors = new A320FlightSensors { Ap1Light = 1, ManagedHeadingDot = 1, ManagedHeadingDashed = 1,
+            GroundSpeed = 300, Ias = 250, SelectedAltitude = 15000 };
+        Assert.IsTrue(sensors.CanResumeManagedFlight);
+        sensors.OnGround = 1;
+        Assert.IsFalse(sensors.CanResumeManagedFlight);
+        sensors.OnGround = 0;
+        sensors.Ap1Light = 0;
+        Assert.IsFalse(sensors.CanResumeManagedFlight);
+    }
+
+    [TestMethod]
     public void UsesTheA320AutopilotAndManagedHeadingIndications()
     {
         var sensors = new A320FlightSensors { Ap1Light = 1, ManagedHeadingDot = 1, ManagedHeadingDashed = 1 };
@@ -135,6 +209,35 @@ public sealed class A320AirborneTests
         Assert.IsFalse(sensors.Ap1Engaged);
         sensors.ManagedHeadingDashed = 0;
         Assert.IsFalse(sensors.ManagedHeading);
+    }
+
+    [TestMethod]
+    [DataRow(14000, 15000, 15000)]
+    [DataRow(14000, 7000, 14000)]
+    [DataRow(14000, 14000, 14000)]
+    public void CruiseTargetUsesTheHigherOfTheFlightPlanAndAtcClearance(int planned, int cleared, int expected)
+    {
+        Assert.AreEqual(expected, A320TabletLoading.EffectiveCruiseAltitude(planned, cleared));
+    }
+
+    [TestMethod]
+    [DataRow(2)]
+    [DataRow(3)]
+    public void CruiseRequiresTheSelectedAltitudeAndBothNativeBarometersInStandard(int standardMode)
+    {
+        var sensors = new A320FlightSensors
+        {
+            CaptainBaroMode = standardMode, FirstOfficerBaroMode = standardMode,
+            SelectedAltitude = 15000, Altitude = 14990, VerticalSpeed = 75
+        };
+        Assert.IsTrue(sensors.CaptainStandard);
+        Assert.IsTrue(sensors.FirstOfficerStandard);
+        Assert.IsTrue(sensors.HoldsSelectedAltitude(15000, 300));
+        Assert.IsFalse(sensors.HoldsSelectedAltitude(14000, 300));
+        sensors.FirstOfficerBaroMode = 0;
+        sensors.VerticalSpeed = 850;
+        Assert.IsFalse(sensors.FirstOfficerStandard);
+        Assert.IsFalse(sensors.HoldsSelectedAltitude(15000, 300));
     }
 
     [TestMethod]

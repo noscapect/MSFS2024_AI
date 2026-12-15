@@ -42,8 +42,8 @@ internal sealed partial class CopilotService
         state.FullFlightAp1Verified = data.Ap1Engaged;
         state.FullFlightClimbThrust = flight.ClimbDetentVerified;
         var transition = flight.Plan.TransitionAltitudeFeet ?? state.TransitionAltitudeFeet;
-        var standard = state.CaptainAltimeterStandard && state.FirstOfficerAltimeterStandard;
-        state.FullFlightClimbLightsReady = data.Altitude >= 10000 && (data.Altitude < transition || standard);
+        var standard = data.CaptainStandard && data.FirstOfficerStandard;
+        state.FullFlightClimbLightsReady = data.Altitude >= 10000;
         if (!data.Ap1Engaged) return;
 
         SetFullFlightAntiIce(flight, now);
@@ -56,26 +56,35 @@ internal sealed partial class CopilotService
             ExecuteCommand("flaps clean", fromFullFlight: true);
         }
 
-        var cruiseAltitude = flight.Plan.CruiseAltitudeFeet!.Value;
-        var cleared = Math.Min(Volatile.Read(ref flight.ClearedAltitude), cruiseAltitude);
-        if (flight.PendingAltitude == 0 && now >= flight.NextAltitudeRetry && cleared > flight.AppliedAltitude)
+        var clearance = Volatile.Read(ref flight.ClearedAltitude);
+        if (clearance == null) return;
+        var cleared = clearance.Feet;
+        var cruiseAltitude = A320TabletLoading.EffectiveCruiseAltitude(flight.Plan.CruiseAltitudeFeet!.Value, cleared);
+        if (data.GlideSlopeCaptured == 0 && !flight.LandingGuidanceVerified
+            && flight.PendingAltitude == 0 && now >= flight.NextAltitudeRetry && cleared != flight.AppliedAltitude)
         {
             flight.PendingAltitude = cleared;
-            flight.Status = $"Setting the cleared climb altitude of {cleared:N0} ft.";
+            if (flight.Stage == DepartureStage.Cruise)
+            {
+                SetDepartureStage(flight, DepartureStage.Managed, "Following the new ATC clearance.", now);
+                flight.CruiseDeviationSince = default;
+                flight.CruiseStableSince = null;
+            }
+            flight.Status = $"Setting the ATC-cleared altitude of {cleared:N0} ft.";
             _ = SetFullFlightClimbAltitudeAsync(flight, cleared);
         }
-        if (flight.AltitudeSetBy != default && now > flight.AltitudeSetBy)
+        if (!flight.DescentStarted && flight.AltitudeSetBy != default && now > flight.AltitudeSetBy)
         {
             flight.AltitudeSetBy = default;
-            if (data.Altitude < flight.AppliedAltitude - 750 && data.VerticalSpeed < 200)
-                StopAirborneAutomation(flight, "The A320 did not begin climbing toward the new ATC clearance.");
+            var altitudeError = flight.AppliedAltitude - data.Altitude;
+            if (Math.Abs(altitudeError) > 750 && Math.Sign(altitudeError) * data.VerticalSpeed < 200)
+                StopAirborneAutomation(flight, "The A320 did not begin moving toward the new ATC-cleared altitude.");
         }
         if (_fullFlightAirborne != flight) return;
 
-        state.FullFlightCruiseEstablished = data.Ap1Engaged && data.ManagedHeading && data.AltitudeHold != 0
-            && flight.AppliedAltitude >= cruiseAltitude && Math.Abs(data.SelectedAltitude - cruiseAltitude) <= 50
-            && Math.Abs(data.Altitude - cruiseAltitude) <= 250 && Math.Abs(data.VerticalSpeed) < 300
-            && state.FullFlightFlapsClean && data.ClimbDetent && (cruiseAltitude < transition || standard);
+        state.FullFlightCruiseEstablished = !flight.DescentStarted && data.Ap1Engaged && data.ManagedHeading
+            && flight.AppliedAltitude == cruiseAltitude && data.HoldsSelectedAltitude(cruiseAltitude, 300)
+            && state.FullFlightFlapsClean && (cruiseAltitude < transition || standard);
         state.FullFlightCruiseBelowLightingThreshold = cruiseAltitude < 10000 && state.FullFlightCruiseEstablished;
         state.FullFlightClimbLightsReady |= state.FullFlightCruiseBelowLightingThreshold;
         if (state.FullFlightCruiseEstablished && state.GForce is >= 0.85 and <= 1.15)
@@ -83,12 +92,13 @@ internal sealed partial class CopilotService
         else flight.CruiseStableSince = null;
         state.FullFlightCruiseStable = flight.CruiseStableSince.HasValue && now - flight.CruiseStableSince >= TimeSpan.FromSeconds(15);
 
-        if (_procedureRunner.Definition == A320AirborneFlows.TakeoffAndClimb && _procedureRunner.Status == ProcedureStatus.Completed)
+        if (!flight.DescentStarted && _procedureRunner.Definition == A320AirborneFlows.TakeoffAndClimb && _procedureRunner.Status == ProcedureStatus.Completed)
         {
             StartProcedure(A320AirborneFlows.Cruise);
         }
-        if (flight.Stage != DepartureStage.Cruise && _procedureRunner.Definition == A320AirborneFlows.Cruise
-            && _procedureRunner.Status == ProcedureStatus.Completed)
+        if (flight.Stage != DepartureStage.Cruise && state.FullFlightCruiseStable
+            && (_procedureRunner.Definition == A320AirborneFlows.Cruise && _procedureRunner.Status == ProcedureStatus.Completed
+                || flight.ResumedInFlight && _completedProcedureIds.Contains(A320ProcedureLibrary.Cruise.Id)))
         {
             flight.CruiseHeading = data.Heading;
             SetDepartureStage(flight, DepartureStage.Cruise, "Flow 8 complete. Monitoring managed cruise.", now);
@@ -97,24 +107,61 @@ internal sealed partial class CopilotService
 
         if (flight.Stage == DepartureStage.Managed && flight.PendingAltitude == 0 && !flight.ApLostSince.HasValue)
         {
-            flight.Status = flight.LimitingClimbSpeed ? "Managing speed until the flaps and slats are retracted."
+            flight.Status = flight.DescentStarted ? $"Following the arrival at the selected {flight.AppliedAltitude:N0} ft."
+                : flight.LimitingClimbSpeed ? "Managing speed until the flaps and slats are retracted."
                 : !flight.ManagedNavVerified ? "AP1 engaged. Verifying FMGS NAV."
                 : state.FullFlightCruiseEstablished ? "Verifying stable managed cruise."
                 : flight.AppliedAltitude < cruiseAltitude && Math.Abs(data.Altitude - flight.AppliedAltitude) < 250
                     ? $"Holding the cleared altitude of {flight.AppliedAltitude:N0} ft. Waiting for departure ATC."
                     : $"Following the FMGS climb to {flight.AppliedAltitude:N0} ft.";
-            if (now - flight.Since > TimeSpan.FromMinutes(40))
+            if (!flight.DescentStarted && now - flight.Since > TimeSpan.FromMinutes(40))
                 StopAirborneAutomation(flight, $"Managed climb timed out at {_procedureRunner.CurrentStep?.Label ?? "cruise capture"}.");
         }
         else if (flight.Stage == DepartureStage.Cruise)
             MaintainCruise(flight, data, cruiseAltitude, now);
     }
 
+    private async Task ResumeFullFlightAirborneAtcAsync(FullFlightAirborne flight)
+    {
+        try
+        {
+            var tablet = A320TabletLoading.FromPlan(flight.Plan)
+                ?? throw new InvalidOperationException("The saved SimBrief plan is incomplete.");
+            var token = flight.Cancellation.Token;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            var identity = await tablet.ReadTaxiControllerIdentityAsync(timeout.Token, airborne: true);
+            if (_fullFlightAirborne != flight) return;
+            flight.ClearedAltitude = new A320TabletLoading.AltitudeClearance(flight.AppliedAltitude);
+            var authority = new A320TabletLoading.TakeoffAuthority(identity, flight.Plan.OriginRunway, flight.AppliedAltitude);
+            AppendDashboardLog($"Full Flight resumed with AP1 and managed heading at the selected {flight.AppliedAltitude:N0} ft.");
+            await tablet.MonitorAirborneAtcAsync(authority, altitude => Volatile.Write(ref flight.ClearedAltitude, altitude),
+                line => Volatile.Write(ref flight.AtcError, $"ATC issued an instruction outside Full Flight: {line}"), token,
+                schipholVorCleared: flight.Plan.DestinationIcao == "EHAM" ? () => Volatile.Write(ref flight.SchipholVorCleared, true) : null,
+                arrivalQnhReported: qnh => Volatile.Write(ref flight.ArrivalAtcQnh, qnh),
+                arrivalCleared: clearance => ApplyArrivalClearance(flight, clearance),
+                resume: true);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or WebSocketException or OperationCanceledException
+            or IOException or InvalidOperationException)
+        {
+            if (_fullFlightAirborne != flight) return;
+            AppLog.Write($"Full Flight airborne ATC resume: {ex}");
+            StopAirborneAutomation(flight, "Could not reconnect to built-in ATC in flight.");
+        }
+    }
+
     private void VerifyFullFlightBarometers(FullFlightAirborne flight, AircraftState state, DateTime now)
     {
+        if (flight.Sensors.OnGround != 0) return;
+        if (flight.DescentStarted)
+        {
+            SetFullFlightArrivalBarometers(flight, state, now);
+            return;
+        }
         var transition = flight.Plan.TransitionAltitudeFeet ?? state.TransitionAltitudeFeet;
-        if (flight.Sensors.OnGround != 0 || flight.Sensors.Altitude < transition) return;
-        if (state.CaptainAltimeterStandard && state.FirstOfficerAltimeterStandard)
+        if (flight.Sensors.Altitude < transition) return;
+        if (flight.Sensors.CaptainStandard && flight.Sensors.FirstOfficerStandard)
         {
             if (!flight.BarometersVerified && flight.LastBaroCommand != default)
                 AppendDashboardLog($"Full Flight verified both barometers in STD above {transition:N0} ft.");
@@ -124,7 +171,47 @@ internal sealed partial class CopilotService
         flight.BarometersVerified = false;
         if (now - flight.LastBaroCommand < TimeSpan.FromSeconds(6)) return;
         flight.LastBaroCommand = now;
-        CommandAltimetersStandard(state);
+        if (!flight.Sensors.CaptainStandard) SendInputEventPulse(14254533716581065758UL);
+        if (!flight.Sensors.FirstOfficerStandard) SendInputEventPulse(7493266465968892513UL);
+    }
+
+    private static int ArrivalTransitionAltitude(FullFlightAirborne flight, AircraftState state) =>
+        flight.Plan.DestinationTransitionAltitudeFeet ?? state.TransitionAltitudeFeet;
+
+    private static bool IsResumedArrival(FullFlightAirborne flight, AircraftState state) =>
+        flight.ResumedInFlight && state.ApproachDistanceToTouchdownNm is >= 0 and <= 45
+        && flight.Sensors.Altitude <= flight.Plan.CruiseAltitudeFeet.GetValueOrDefault() - 1000
+        && (flight.Sensors.VerticalSpeed < -250 || flight.Sensors.SelectedAltitude <=
+            (flight.Plan.DestinationTransitionLevelFeet ?? ArrivalTransitionAltitude(flight, state)));
+
+    private void SetFullFlightArrivalBarometers(FullFlightAirborne flight, AircraftState state, DateTime now)
+    {
+        var level = flight.Plan.DestinationTransitionLevelFeet ?? ArrivalTransitionAltitude(flight, state);
+        // The FCU can hold the transition level with a small positive altitude error.
+        flight.ArrivalBaroTransitionReached |= level > 0 && flight.Sensors.Altitude <= level + 50;
+        if (!flight.ArrivalBaroTransitionReached) return;
+        var qnh = Volatile.Read(ref flight.ArrivalAtcQnh);
+        if (qnh == 0 && (state.ApproachDistanceToTouchdownNm is not (>= 0 and <= 30)
+            || !A320ParkedDeparture.TryGetDepartureQnh(state, out qnh))) return;
+
+        var captainSet = A320ParkedDeparture.QnhVerified(state.CaptainAltimeterHpa, flight.Sensors.CaptainStandard, qnh);
+        var firstOfficerSet = A320ParkedDeparture.QnhVerified(state.FirstOfficerAltimeterHpa, flight.Sensors.FirstOfficerStandard, qnh);
+        if (captainSet && firstOfficerSet)
+        {
+            if (flight.VerifiedArrivalQnh != qnh)
+                AppendDashboardLog($"Full Flight verified arrival QNH {qnh} hPa on both barometers.");
+            flight.VerifiedArrivalQnh = qnh;
+            return;
+        }
+        if (now - flight.LastBaroCommand < TimeSpan.FromSeconds(6)) return;
+        flight.LastBaroCommand = now;
+        if (flight.Sensors.CaptainStandard || flight.Sensors.FirstOfficerStandard)
+        {
+            SendA320FlightCommand("(>K:BAROMETRIC)");
+            return;
+        }
+        if (!captainSet) SetFullFlightAltimeter(1, qnh);
+        if (!firstOfficerSet) SetFullFlightAltimeter(2, qnh);
     }
 
     private void ControlDepartureThrust(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
@@ -171,7 +258,7 @@ internal sealed partial class CopilotService
     private void MaintainCruise(FullFlightAirborne flight, A320FlightSensors data, int altitude, DateTime now)
     {
         var deviation = Math.Abs(data.Altitude - altitude);
-        if (data.AltitudeHold != 0 && deviation <= 250 && Math.Abs(data.VerticalSpeed) <= 500)
+        if (data.HoldsSelectedAltitude(altitude, 500))
         {
             if (flight.CruiseDeviationSince != default)
             {
@@ -200,8 +287,7 @@ internal sealed partial class CopilotService
             flight.PendingAltitude = altitude;
             _ = SetFullFlightClimbAltitudeAsync(flight, altitude);
         }
-        else
-            SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)");
+        else SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)");
     }
 
     private async Task SetFullFlightClimbAltitudeAsync(FullFlightAirborne flight, int altitude)
@@ -210,9 +296,17 @@ internal sealed partial class CopilotService
         {
             var tablet = A320TabletLoading.FromPlan(flight.Plan)
                 ?? throw new InvalidOperationException("The active SimBrief plan is incomplete.");
+            if (altitude % 1000 != 0)
+            {
+                if (flight.Sensors.AltitudeThousands == 1) SendInputEventPulse(7137654822702835693UL);
+                SendFullFlightIndexedTarget(CopilotEvent.FullFlightSetAltitude, (uint)altitude, 1);
+            }
             await tablet.SetClearedAltitudeAsync(altitude, flight.Cancellation.Token, airborne: true);
-            if (_fullFlightAirborne != flight || flight.Stage == DepartureStage.Stopping) return;
-            SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)");
+            if (_fullFlightAirborne != flight || flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround) return;
+            if (flight.Sensors.GlideSlopeCaptured == 0 && !flight.LandingGuidanceVerified
+                && Volatile.Read(ref flight.ClearedAltitude)?.Feet == altitude)
+                SendA320FlightCommand((flight.DescentStarted || Volatile.Read(ref flight.ClearedAltitude)?.Descent == true) && altitude < flight.Sensors.Altitude - 250
+                    ? "1 (>L:INI_FCU_ALTITUDE_PULL_COMMAND)" : "1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)");
             flight.AppliedAltitude = altitude;
             flight.AltitudeSetBy = DateTime.UtcNow.AddSeconds(35);
             AppendDashboardLog($"Full Flight verified the FCU at the ATC-cleared altitude of {altitude:N0} ft.");
@@ -235,9 +329,14 @@ internal sealed partial class CopilotService
             StopAirborneAutomation(flight, "Ground contact interrupted airborne Full Flight.");
             return;
         }
-        ControlDepartureThrust(flight, data, now);
+        if (!flight.ResumedInFlight && !flight.DescentStarted) ControlDepartureThrust(flight, data, now);
         if (!data.Ap1Engaged)
         {
+            if (flight.ResumedInFlight)
+            {
+                StopAirborneAutomation(flight, "AP1 disconnected after the airborne resume.");
+                return;
+            }
             flight.ManagedNavVerified = false;
             RecoverFullFlightAutopilot(flight, data, now);
             return;
@@ -251,6 +350,27 @@ internal sealed partial class CopilotService
             AppendDashboardLog("Full Flight restored AP1 and returned the flight axes to neutral.");
         }
         flight.CruiseHeading = data.Heading;
+        if (flight.Plan.DestinationIcao == "EHAM" && !Volatile.Read(ref flight.SchipholVorCleared)
+            && (string.Equals(data.NextWaypoint?.Trim(), "SPL", StringComparison.OrdinalIgnoreCase)
+                || flight.GuardingSchipholVor && string.IsNullOrWhiteSpace(data.NextWaypoint)))
+        {
+            if (!flight.GuardingSchipholVor)
+                AppendDashboardLog("Full Flight detected SPL as the next FMGS waypoint without an ATC instruction. Selecting heading to avoid the leg.");
+            flight.GuardingSchipholVor = true;
+            flight.Status = data.ManagedHeading ? "Leaving managed NAV to avoid an uncleared SPL leg."
+                : "Holding selected heading. Waiting for an ATC clearance or a new FMGS waypoint.";
+            flight.ManagedNavVerified = false;
+            flight.NavLostSince = default;
+            if (data.ManagedHeading && now - flight.LastSchipholVorHeadingPull >= TimeSpan.FromSeconds(2))
+            {
+                flight.LastSchipholVorHeadingPull = now;
+                SendA320FlightCommand("1 (>L:INI_FCU_SELECTED_HEADING_BUTTON)");
+            }
+            return;
+        }
+        flight.GuardingSchipholVor = false;
+        if (flight.DescentStarted && (data.ApproachArmed || data.LocalizerCaptured != 0
+            || Volatile.Read(ref flight.ArrivalVector) != null)) return;
         if (data.ManagedHeading)
         {
             if (!flight.ManagedNavVerified)
@@ -337,4 +457,9 @@ internal sealed partial class CopilotService
         SendMobiFlightCommand($"MF.SimVars.Set.{calculator}");
         SendMobiFlightCommand("MF.DummyCmd");
     }
+
+    private void SendFullFlightIndexedTarget(CopilotEvent command, uint value, uint slot) =>
+        Connection!.TransmitClientEvent_EX1(Microsoft.FlightSimulator.SimConnect.SimConnect.SIMCONNECT_OBJECT_ID_USER,
+            command, Priority.Highest, Microsoft.FlightSimulator.SimConnect.SIMCONNECT_EVENT_FLAG.GROUPID_IS_PRIORITY,
+            value, slot, 0, 0, 0);
 }

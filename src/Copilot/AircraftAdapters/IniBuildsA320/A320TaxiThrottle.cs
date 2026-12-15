@@ -5,6 +5,7 @@ namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 internal sealed class A320TaxiThrottle
 {
     public const double MaximumTaxiDemand = 0.18;
+    public const double MaximumRollingDemand = 0.24;
     private readonly Axis _first;
     private readonly Axis _second;
 
@@ -50,7 +51,7 @@ internal sealed class A320TaxiThrottle
 
     public (int First, int Second) Commands(double demand)
     {
-        var bounded = demand is > 0 and <= MaximumTaxiDemand ? demand : 0;
+        var bounded = demand is > 0 and <= MaximumRollingDemand ? demand : 0;
         return (_first.Command(bounded), _second.Command(bounded));
     }
 

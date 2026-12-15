@@ -4,6 +4,12 @@ namespace Msfs2024Ai.Copilot.FullFlight;
 
 internal static class A320AirborneFlows
 {
+    // A lower ATC level can interrupt climb without starting the arrival.
+    internal static bool CanEnterArrival(bool cruiseCompleted, double? distanceNm, double verticalSpeed,
+        bool descentClearance, bool approachClearance) =>
+        verticalSpeed <= 250 && (descentClearance || approachClearance)
+        && (cruiseCompleted || distanceNm is > 0 and <= 45);
+
     public static readonly ProcedureDefinition BeforeTakeoff = WithVerification(A320ProcedureLibrary.BeforeTakeoff,
         ("captain-briefing", "Departure runway, performance and climb reviewed", state => state.FullFlightTakeoffBriefed),
         ("fo-engine-anti-ice", "Engine anti-ice verified for simulator conditions", state => state.FullFlightAntiIceSet),
@@ -15,19 +21,33 @@ internal static class A320AirborneFlows
         ("captain-autopilot", "AP1 engaged", state => state.FullFlightAp1Verified),
         ("captain-climb-detent", "Both thrust levers in CLB", state => state.FullFlightClimbThrust),
         ("fo-flaps", "Flaps and slats retracted", state => state.FullFlightFlapsClean),
-        ("above-ten-thousand", "Climb lighting and barometer gate", state => state.FullFlightClimbLightsReady)));
+        ("above-ten-thousand", "10,000 feet passed", state => state.FullFlightClimbLightsReady)));
 
     public static readonly ProcedureDefinition Cruise = WithVerification(A320ProcedureLibrary.Cruise,
         ("cruise-established", "Managed cruise established at the cleared flight level", state => state.FullFlightCruiseEstablished),
         ("smooth-cruise", "Smooth cruise conditions", state => state.FullFlightCruiseStable));
 
+    public static readonly ProcedureDefinition DescentPreparation = WithVerification(A320ProcedureLibrary.DescentPreparation,
+        ("captain-arrival-data", "Destination runway and ILS loaded", state => state.FullFlightArrivalIlsReady),
+        ("captain-destination-data", "Destination ILS frequency and final course identified", state => state.FullFlightArrivalIlsReady),
+        ("captain-descent-review", "Arrival descent active", state => state.FullFlightArrivalStarted));
+
+    public static readonly ProcedureDefinition ApproachAndLanding = WithVerification(A320ProcedureLibrary.ApproachAndLanding,
+        ("fo-approaching-minimums", "Approaching minimums", state => state.DecisionHeightFeet <= 0
+            || state.RadioHeightFeet <= state.DecisionHeightFeet + 100),
+        ("fo-minimums", "Minimums", state => state.DecisionHeightFeet <= 0 || state.RadioHeightFeet <= state.DecisionHeightFeet),
+        ("captain-landing", "Autoland touchdown verified", state => state.FullFlightLandingVerified));
+
     public static ProcedureDefinition? RegularFlow(ProcedureDefinition? definition) =>
         definition == BeforeTakeoff ? A320ProcedureLibrary.BeforeTakeoff
         : definition == TakeoffAndClimb ? A320ProcedureLibrary.TakeoffAndClimb
-        : definition == Cruise ? A320ProcedureLibrary.Cruise : null;
+        : definition == Cruise ? A320ProcedureLibrary.Cruise
+        : definition == DescentPreparation ? A320ProcedureLibrary.DescentPreparation
+        : definition == ApproachAndLanding ? A320ProcedureLibrary.ApproachAndLanding : null;
 
     public static bool Owns(ProcedureDefinition definition) =>
-        definition == BeforeTakeoff || definition == TakeoffAndClimb || definition == Cruise;
+        definition == BeforeTakeoff || definition == TakeoffAndClimb || definition == Cruise
+        || definition == DescentPreparation || definition == ApproachAndLanding;
 
     private static ProcedureDefinition WithClimbLighting(ProcedureDefinition flow)
     {

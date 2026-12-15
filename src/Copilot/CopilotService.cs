@@ -412,11 +412,13 @@ internal sealed partial class CopilotService : Form
         connection.OnRecvSimobjectData += OnAircraftData;
         connection.OnRecvFacilityData += (_, packet) =>
         {
+            _fullFlightPushback?.Facilities.Receive(packet);
             _fullFlightTaxi?.Facilities.Receive(packet);
             _fullFlightAirborne?.Facilities.Receive(packet);
         };
         connection.OnRecvFacilityDataEnd += (_, packet) =>
         {
+            _fullFlightPushback?.Facilities.Complete(packet);
             _fullFlightTaxi?.Facilities.Complete(packet);
             _fullFlightAirborne?.Facilities.Complete(packet);
         };
@@ -2463,6 +2465,7 @@ internal sealed partial class CopilotService : Form
             OnGround = raw.OnGround != 0,
             GroundSpeedKnots = raw.GroundSpeed,
             LongitudinalVelocityKnots = raw.LongitudinalVelocity * 0.592483801,
+            TrueHeadingDegrees = raw.TrueHeading,
             MagneticHeadingDegrees = raw.MagneticHeading,
             Engine1Running = isFlyByWireAirbus
                 ? _nativeRuntime.Fbw.Engine1State == 1 || (_nativeRuntime.Fbw.Engine1N1 ?? (float)raw.Engine1N1) >= 15
@@ -7221,7 +7224,7 @@ internal sealed partial class CopilotService : Form
     {
         if (_fullFlightDeparture == null
             && !_gsx.Snapshot.BoardingRequestedThisFlight
-            && _settings.GsxAutomaticallyRequestBoarding
+            && !QuickDepartActive && _settings.GsxAutomaticallyRequestBoarding
             && string.Equals(
                 _procedureRunner.Definition?.Id,
                 "flight-computer-preflight",
@@ -15894,6 +15897,7 @@ internal sealed partial class CopilotService : Form
 
         var gsx = GetGsxLiveState();
         var runtime = _gsx.Snapshot;
+        if (QuickDepartActive) return IsFullFlightBoardingPending(includeScheduled: false);
         return GsxDepartureCoordinator.ShouldBlockPushbackClearance(
             runtime.CouatlStarted,
             runtime.BoardingRequestedThisFlight,
@@ -17926,7 +17930,7 @@ internal sealed partial class CopilotService : Form
             "captain-engine-shutdown" =>
                 $"engine masters OFF. Engines {(state.EnginesOff ? "OFF" : "running")}.",
             "approach-config-start" =>
-                state.IsIniBuildsA330
+                (state.IsIniBuildsA330 || state.IsA320NeoV2)
                     ? $"Flaps 1 gate: distance <= {state.ApproachFlaps1DistanceNm} NM; altitude <= {state.ApproachFlaps1AltitudeFeet:N0} ft only without distance data."
                     : state.IsFlyByWireA320Neo
                         ? $"Flaps 1 gate: distance <= {state.ApproachFlaps1DistanceNm} NM and altitude <= {state.ApproachFlaps1AltitudeFeet:N0} ft; altitude is the fallback without distance data."
@@ -17934,7 +17938,7 @@ internal sealed partial class CopilotService : Form
             "flaps-one-speed" =>
                 $"Flaps CONFIG 1 speed safe: IAS {state.IndicatedAirspeedKnots:F0} kt <= {state.EffectiveApproachFlaps1SpeedKnots} kt.",
             "flaps-two-point" =>
-                state.IsIniBuildsA330
+                (state.IsIniBuildsA330 || state.IsA320NeoV2)
                     ? $"Flaps 2 gate: distance <= {state.ApproachFlaps2DistanceNm} NM; radio altitude <= {state.ApproachFlaps2AltitudeAglFeet:N0} ft only without distance data."
                     : state.IsFlyByWireA320Neo
                         ? $"Flaps 2 gate: distance <= {state.ApproachFlaps2DistanceNm} NM and radio altitude <= {state.ApproachFlaps2AltitudeAglFeet:N0} ft; radio altitude is the fallback without distance data."
@@ -17942,7 +17946,7 @@ internal sealed partial class CopilotService : Form
             "flaps-two-speed" =>
                 $"Flaps CONFIG 2 speed safe: IAS {state.IndicatedAirspeedKnots:F0} kt <= {state.EffectiveApproachFlaps2SpeedKnots} kt.",
             "gear-down-point" =>
-                state.IsIniBuildsA330
+                (state.IsIniBuildsA330 || state.IsA320NeoV2)
                     ? $"gear gate: distance <= {state.ApproachGearDistanceNm} NM; radio altitude <= {state.ApproachGearAltitudeAglFeet:N0} ft only without distance data."
                     : state.IsFlyByWireA320Neo
                         ? $"gear gate: distance <= {state.ApproachGearDistanceNm} NM and radio altitude <= {state.ApproachGearAltitudeAglFeet:N0} ft; radio altitude is the fallback without distance data."
@@ -18028,7 +18032,7 @@ internal sealed partial class CopilotService : Form
             && state.ApproachDistanceToTouchdownNm.GetValueOrDefault() <= distanceGate;
         var gateReady = state.IsFlyByWireA320Neo
             ? fallbackReached && (!distanceAvailable || distanceReached)
-            : state.IsIniBuildsA330
+            : (state.IsIniBuildsA330 || state.IsA320NeoV2)
                 ? distanceAvailable ? distanceReached : fallbackReached
                 : distanceReached || fallbackReached;
         var distanceText = state.ApproachDistanceToTouchdownNm.HasValue
@@ -18058,7 +18062,7 @@ internal sealed partial class CopilotService : Form
             $"ALT {state.IndicatedAltitudeFeet:F0} ft, " +
             $"AGL {state.AltitudeAboveGroundFeet:F0} ft, " +
             $"DIST {distanceText} <= {distanceGate} NM, " +
-            $"vertical {fallbackLabel} {(fallbackReached ? "met" : distanceAvailable && state.IsIniBuildsA330 ? "ignored while distance is available" : "not met")}; " +
+            $"vertical {fallbackLabel} {(fallbackReached ? "met" : distanceAvailable && (state.IsIniBuildsA330 || state.IsA320NeoV2) ? "ignored while distance is available" : "not met")}; " +
             (blockers.Count == 0
                 ? "gate ready."
                 : "waiting for " + string.Join(" and ", blockers) + ".");

@@ -77,6 +77,9 @@ internal sealed class A320TaxiFacilities
         if (packet.RequestId == _request) Received = true;
     }
 
+    public PushbackLane? FindPushbackLane(TaxiPosition stand, double heading, string runway) =>
+        PushbackLane.Find(stand, heading, runway, TaxiNodes(), TaxiEdges(), RunwayGeometry());
+
     public A320TaxiRoute? Plan(Sensors sensors, A320TaxiClearance clearance, out string error)
         => A320TaxiRoute.Plan(Project(sensors.Latitude, sensors.Longitude), sensors.TrueHeading, TaxiNodes(),
             TaxiEdges(), RunwayGeometry(), clearance, out error, requireRunwayEntry: true,

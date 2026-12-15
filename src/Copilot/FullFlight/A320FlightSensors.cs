@@ -11,17 +11,29 @@ internal struct A320FlightSensors
 
     public double Latitude, Longitude, Heading, GroundSpeed, Ias, Pitch, Bank, Agl, Altitude, VerticalSpeed,
         OnGround, ParkingBrake, LeftBrake, RightBrake, Throttle1, Throttle2, N1First, N1Second,
-        MasterWarning, NativeWarning, Ap1Light, ManagedHeadingDot, ManagedHeadingDashed, AltitudeHold, SelectedAltitude,
+        MasterWarning, NativeWarning, Ap1Light, ManagedHeadingDot, ManagedHeadingDashed, SelectedAltitude,
         DirectorPitch, Elevator, Rudder, Oat, InCloud, Precipitation, Ice,
         Engine1AntiIce, Engine2AntiIce, V1, Vr, V2, RunwayLength, RudderDeflection,
-        FlapLimit, FlapHandle, LeftSlat, RightSlat, LeftFlap, RightFlap, Aileron;
+        FlapLimit, FlapHandle, LeftSlat, RightSlat, LeftFlap, RightFlap, Aileron, CaptainBaroMode, FirstOfficerBaroMode;
+    public double MagneticHeading, Ap2Light, ApproachHold, ApproachArm, LocalizerCaptured, GlideSlopeCaptured,
+        SelectedHeading, SelectedSpeed, LandingWeightKg, AltitudeThousands;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string NextWaypoint;
 
     public bool FlapsClean => Math.Abs(FlapHandle) < 0.1
         && LeftSlat is >= 0 and <= 0.02 && RightSlat is >= 0 and <= 0.02
         && LeftFlap is >= 0 and <= 0.02 && RightFlap is >= 0 and <= 0.02;
     public bool Idle => Throttle1 is >= -2 and <= 5 && Throttle2 is >= -2 and <= 5;
     public bool Ap1Engaged => Ap1Light == 1;
+    public bool ApproachArmed => ApproachHold != 0 || ApproachArm != 0;
+    public bool IlsCaptured => LocalizerCaptured != 0 && GlideSlopeCaptured != 0;
     public bool ManagedHeading => ManagedHeadingDot == 1 && ManagedHeadingDashed == 1;
+    public bool CanResumeManagedFlight => OnGround == 0 && ValidFlightParameters && WarningsClear
+        && Ap1Engaged && ManagedHeading && FlapsClean && SelectedAltitude is >= 1000 and <= 43000;
+    public bool CaptainStandard => CaptainBaroMode is 2 or 3;
+    public bool FirstOfficerStandard => FirstOfficerBaroMode is 2 or 3;
+    public bool HoldsSelectedAltitude(int altitude, double maximumVerticalSpeed) =>
+        Math.Abs(SelectedAltitude - altitude) <= 50 && Math.Abs(Altitude - altitude) <= 250
+        && Math.Abs(VerticalSpeed) <= maximumVerticalSpeed;
     public bool WarningsClear => MasterWarning == 0 && NativeWarning == 0;
     public bool TaxiThrust => Throttle1 is >= -2 and <= 32 && Throttle2 is >= -2 and <= 32
         && N1First is >= 0 and <= 45 && N1Second is >= 0 and <= 45;
@@ -51,7 +63,6 @@ internal struct A320FlightSensors
             ("TURB ENG N1:1", "Percent"), ("TURB ENG N1:2", "Percent"),
             ("MASTER WARNING ACTIVE", "Bool"), ("L:INI_MASTER_WARNING", "Number"),
             ("L:INI_AP1_ON", "Number"), ("L:INI_FCU_HDG_DOT", "Number"), ("L:INI_FCU_HDG_DASHED", "Number"),
-            ("AUTOPILOT ALTITUDE LOCK", "Bool"),
             ("AUTOPILOT ALTITUDE LOCK VAR:1", "Feet"), ("AUTOPILOT FLIGHT DIRECTOR PITCH", "Degrees"),
             ("ELEVATOR POSITION", "Position"), ("RUDDER POSITION", "Position"),
             ("AMBIENT TEMPERATURE", "Celsius"), ("AMBIENT IN CLOUD", "Bool"), ("AMBIENT PRECIP STATE", "Mask"),
@@ -61,9 +72,16 @@ internal struct A320FlightSensors
             ("FLAPS CURRENT SPEED LIMITATION", "Knots"), ("FLAPS HANDLE INDEX", "Number"),
             ("LEADING EDGE FLAPS LEFT PERCENT", "Percent Over 100"), ("LEADING EDGE FLAPS RIGHT PERCENT", "Percent Over 100"),
             ("TRAILING EDGE FLAPS LEFT PERCENT", "Percent Over 100"), ("TRAILING EDGE FLAPS RIGHT PERCENT", "Percent Over 100"),
-            ("AILERON POSITION", "Position")
+            ("AILERON POSITION", "Position"), ("L:XMLVAR_Baro1_Mode", "Number"), ("L:XMLVAR_Baro2_Mode", "Number"),
+            ("PLANE HEADING DEGREES MAGNETIC", "Degrees"), ("L:INI_AP2_ON", "Number"),
+            ("AUTOPILOT APPROACH HOLD", "Bool"), ("AUTOPILOT APPROACH ARM", "Bool"),
+            ("AUTOPILOT APPROACH CAPTURED", "Bool"), ("AUTOPILOT GLIDESLOPE ACTIVE", "Bool"),
+            ("AUTOPILOT HEADING LOCK DIR", "Degrees"), ("AUTOPILOT AIRSPEED HOLD VAR", "Knots"), ("TOTAL WEIGHT", "Kilograms"),
+            ("L:INI_ALTITUDE_STATE", "Number")
         })
             connection.AddToDataDefinition(Data.Flight, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0, SimConnect.SIMCONNECT_UNUSED);
+        connection.AddToDataDefinition(Data.Flight, "GPS WP NEXT ID", null, SIMCONNECT_DATATYPE.STRING32, 0,
+            SimConnect.SIMCONNECT_UNUSED);
         connection.RegisterDataDefineStruct<A320FlightSensors>(Data.Flight);
     }
 

@@ -13,6 +13,7 @@ internal sealed class AircraftState
     public double? LatitudeDegrees { get; set; }
     public double? LongitudeDegrees { get; set; }
     public double? LongitudinalVelocityKnots { get; set; }
+    public double TrueHeadingDegrees { get; set; }
     public double MagneticHeadingDegrees { get; set; }
     public bool ForwardTaxiDetected =>
         OnGround
@@ -34,6 +35,9 @@ internal sealed class AircraftState
     public bool FullFlightCruiseBelowLightingThreshold { get; set; }
     public bool FullFlightCruiseEstablished { get; set; }
     public bool FullFlightCruiseStable { get; set; }
+    public bool FullFlightArrivalIlsReady { get; set; }
+    public bool FullFlightArrivalStarted { get; set; }
+    public bool FullFlightLandingVerified { get; set; }
     public bool Engine1Running { get; set; }
     public bool Engine2Running { get; set; }
     public bool Engine1StarterActive { get; set; }

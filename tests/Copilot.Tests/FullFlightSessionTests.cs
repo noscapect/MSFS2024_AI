@@ -25,9 +25,9 @@ public sealed class FullFlightSessionTests
         var session = new A320PushbackSession(useGsx: true, state, Now)
         {
             MovementStartedUtc = Now,
-            EngineStartDeferred = true,
-            GsxBrakeSetRequested = true
+            EngineStartDeferred = true
         };
+        session.ObserveGsxBrakeInstruction(set: true);
         Assert.IsFalse(session.CanStartEngines(state, session.IsStopped(state, Now)));
         session.GsxEndOfPushbackObserved = true;
         state.GroundSpeedKnots = 0.53;
@@ -78,11 +78,11 @@ public sealed class FullFlightSessionTests
         var state = new AircraftState { ParkingBrakeSet = true, GsxBypassPin = true };
         var gsx = new A320PushbackSession(useGsx: true, state, Now) { EngineStartDeferred = true };
         Assert.IsFalse(gsx.ShouldReleaseBrake(state));
-        gsx.GsxBrakeReleaseRequested = true;
+        gsx.ObserveGsxBrakeInstruction(set: false);
         Assert.IsFalse(gsx.ShouldReleaseBrake(state, gsxMenuPending: true));
         Assert.IsTrue(gsx.ShouldReleaseBrake(state));
         Assert.IsFalse(gsx.CanStartEngines(state, stopped: true));
-        gsx.GsxBrakeSetRequested = true;
+        gsx.ObserveGsxBrakeInstruction(set: true);
         Assert.IsFalse(gsx.ShouldReleaseBrake(state));
 
         var native = new A320PushbackSession(useGsx: false, state, Now) { EngineStartDeferred = true };
@@ -90,6 +90,38 @@ public sealed class FullFlightSessionTests
         state.NativePushbackAttached = true;
         Assert.IsTrue(native.ShouldReleaseBrake(state));
         Assert.IsFalse(native.CanStartEngines(state, stopped: true));
+    }
+
+    [TestMethod]
+    public void GsxSetInstructionOverridesReleaseBeforeAnyMovement()
+    {
+        var state = new AircraftState
+        {
+            OnGround = true, ParkingBrakeSet = true, GsxDepartureState = 5, GsxBypassPin = true,
+            GsxPushbackFrozen = true, GroundSpeedKnots = 1.18, LatitudeDegrees = 50.904, LongitudeDegrees = 4.486
+        };
+        var push = new A320PushbackSession(useGsx: true, state, Now) { RouteSelectedUtc = Now };
+        Assert.IsFalse(push.ShouldReleaseBrake(state));
+        push.ObserveGsxBrakeInstruction(set: false);
+        Assert.IsTrue(push.ShouldReleaseBrake(state));
+        push.ObserveGsxBrakeInstruction(set: true);
+        Assert.IsFalse(push.ShouldReleaseBrake(state));
+        Assert.IsTrue(push.ShouldSetGsxBrake(state, stationary: false));
+        Assert.IsFalse(push.IsMovementConfirmed(state));
+        push.ObserveGsxBrakeInstruction(set: false);
+        Assert.IsFalse(push.ShouldSetGsxBrake(state, stationary: false));
+        Assert.IsTrue(push.ShouldReleaseBrake(state));
+    }
+
+    [TestMethod]
+    public void GsxHasTimeToStartMovingWhenDirectionMenuOpensLate()
+    {
+        var push = new A320PushbackSession(useGsx: true, new AircraftState(), Now)
+        {
+            RouteSelectedUtc = Now.AddSeconds(175)
+        };
+        Assert.IsFalse(push.TimedOut(Now.AddSeconds(180)));
+        Assert.IsTrue(push.TimedOut(Now.AddSeconds(235)));
     }
 
     [TestMethod]
@@ -287,6 +319,11 @@ public sealed class FullFlightSessionTests
         state.EngineModeSelectorPosition = 1;
         Assert.IsFalse(A320ParkedDeparture.ReadyForPushback(state));
         Assert.IsTrue(A320PushbackSession.IsFrozenGsxTugAtStand(state));
+        state.GroundSpeedKnots = 1.18;
+        Assert.IsTrue(A320PushbackSession.IsFrozenGsxTugAtStand(state));
+        state.GroundSpeedKnots = 3.1;
+        Assert.IsFalse(A320PushbackSession.IsFrozenGsxTugAtStand(state));
+        state.GroundSpeedKnots = 1.18;
         state.GsxPushbackFrozen = false;
         Assert.IsFalse(A320PushbackSession.IsFrozenGsxTugAtStand(state));
         state.GsxPushbackFrozen = true;

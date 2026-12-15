@@ -5,6 +5,7 @@ using Msfs2024Ai.Copilot.FullFlight;
 using Msfs2024Ai.Copilot.Gsx;
 using Msfs2024Ai.Copilot.Procedures;
 using Msfs2024Ai.Copilot.SimBrief;
+using Msfs2024Ai.Copilot.Settings;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
@@ -24,6 +25,7 @@ internal sealed partial class CopilotService
     private DateTime? _fullFlightInstrumentCommandUtc;
     private string? _fullFlightMcduCommand;
     private DateTime _fullFlightMcduCommandUtc;
+    private bool _fullFlightOfpRefreshStarted;
     private bool _fullFlightNativeImportVerified;
     private A320TabletLoading? _fullFlightTabletLoad;
     private DateTime? _fullFlightTabletCommandCompletedUtc;
@@ -37,6 +39,9 @@ internal sealed partial class CopilotService
     private bool _fullFlightEquipmentVerified;
     private string? _fullFlightEquipmentStatus;
     private DateTime _lastLiveAircraftFrameUtc;
+    private CheckBox? _quickDepartToggle;
+    private bool QuickDepartActive => _settings.FullFlightQuickDepart &&
+        (_fullFlight.IsActive || _fullFlightDeparture != null || _fullFlightPushback != null);
     private Button? _fullFlightStartButton;
     private Button? _fullFlightPauseButton;
     private Button? _fullFlightCancelButton;
@@ -79,6 +84,18 @@ internal sealed partial class CopilotService
             else StopFullFlight("Cancelled. Control returned.");
         };
         panel.Controls.Add(_fullFlightStartButton);
+        _quickDepartToggle = new CheckBox
+        {
+            AutoSize = true, Text = "Quick Depart", Checked = _settings.FullFlightQuickDepart,
+            Margin = new Padding(8, 6, 8, 0),
+            AccessibleDescription = "Skip GSX passenger and baggage boarding. Keep the SimBrief payload and GSX pushback."
+        };
+        _quickDepartToggle.CheckedChanged += (_, _) =>
+        {
+            _settings.FullFlightQuickDepart = _quickDepartToggle.Checked;
+            SettingsStore.Save(_settings);
+        };
+        panel.Controls.Add(_quickDepartToggle);
         panel.Controls.Add(_fullFlightPauseButton);
         panel.Controls.Add(_fullFlightCancelButton);
         panel.Controls.Add(_fullFlightStatusLabel);
@@ -101,7 +118,7 @@ internal sealed partial class CopilotService
         if (gsx.PendingAction.HasValue || gsx.PendingChoice || gsx.AwaitingChoiceAcknowledgement)
             return "Finish the active GSX action first.";
         return resumeAttachedTug && (CanRecoverAttachedGsxTug(_state, now) || CanResumeFullFlightTaxi(_state, now)
-            || CanStartFullFlightTakeoff(_state, now))
+            || CanStartFullFlightTakeoff(_state, now) || CanResumeFullFlightAirborne(_state, now))
             ? null : FullFlightSession.DepartureBlocker(_state);
     }
 
@@ -126,6 +143,11 @@ internal sealed partial class CopilotService
     {
         var started = DateTime.UtcNow;
         if (_fullFlight.IsActive || FullFlightStartBlocker(started) != null) return;
+        if (_procedureSession.ActiveFlightPlan is { } airbornePlan && CanResumeFullFlightAirborne(_state!, started))
+        {
+            BeginFullFlightAirborneResume(airbornePlan);
+            return;
+        }
         if (_procedureSession.ActiveFlightPlan is { } departurePlan && CanStartFullFlightTakeoff(_state!, started))
         {
             _pendingAutomaticTakeoffFlow = false;
@@ -145,6 +167,7 @@ internal sealed partial class CopilotService
         _fullFlightImport = import;
         _fullFlightRecoveringTug = recoverTug;
         _fullFlightMcduCommand = null;
+        _fullFlightOfpRefreshStarted = false;
         _fullFlightNativeImportVerified = false;
         _fullFlightTabletLoad = null;
         _fullFlightTabletCommandCompletedUtc = null;
@@ -153,6 +176,8 @@ internal sealed partial class CopilotService
         _fullFlightMcduPrepared = false;
         _fullFlightMcduStatus = "Checking the aircraft's SimBrief import.";
         _fullFlight.Begin();
+        if (QuickDepartActive)
+            AppendDashboardLog("Quick Depart: skipping GSX passenger and baggage boarding. Using the instant SimBrief load.");
         UpdateDashboard();
         try
         {
@@ -175,7 +200,7 @@ internal sealed partial class CopilotService
                 return;
             }
 
-            if (_settings.EnableGsxIntegration && _state!.GsxBoardedTotal == plan.PassengerCount
+            if (!QuickDepartActive && _settings.EnableGsxIntegration && _state!.GsxBoardedTotal == plan.PassengerCount
                 && (_state.GsxBoardingServiceCompleted || _state.GsxBoardingState == 1
                     && _gsxFileReader?.ReadTooltip().Any(GsxPromptPolicy.RequestsBoardingDoorClosure) == true)
                 && _procedureSession.ActiveFlightPlan?.GeneratedUtc == plan.GeneratedUtc
@@ -484,6 +509,19 @@ internal sealed partial class CopilotService
             return;
         }
 
+        // A populated FMGC can hide INIT REQUEST even after a new release of
+        // the same route. Verify the EFB's new release before replacing the FMGS route.
+        if (airportsMatch && _fullFlightDeparture is { } departure && A320TabletLoading.FromPlan(plan) is { } tablet)
+        {
+            if (!_fullFlightOfpRefreshStarted)
+            {
+                _fullFlightOfpRefreshStarted = true;
+                _fullFlightMcduStatus = "Refreshing the SimBrief release on the aircraft tablet.";
+                _ = RefreshFullFlightOfpAsync(tablet, plan, departure);
+            }
+            return;
+        }
+
         const string initRequest = A320NativeSimBrief.InitRequest;
         if (_fullFlightMcduCommand == initRequest)
         {
@@ -494,12 +532,6 @@ internal sealed partial class CopilotService
                     : "Waiting for the aircraft's SimBrief OFP and route receipt.";
             return;
         }
-        if (A320NativeSimBrief.TabletHasAirportData(state))
-        {
-            _fullFlightMcduStatus = "The aircraft already has a route that could not be matched to the current SimBrief OFP.";
-            return;
-        }
-
         if (state.A320McduLoadingSubsystem != 0)
         {
             _fullFlightMcduStatus = "Waiting for the aircraft's FMGC to finish loading.";
@@ -526,6 +558,25 @@ internal sealed partial class CopilotService
         _fullFlightMcduStatus = command == initRequest
             ? "Requesting SimBrief through the captain's MCDU."
             : "Opening the captain's MCDU INIT page.";
+    }
+
+    private async Task RefreshFullFlightOfpAsync(A320TabletLoading tablet, ImportedFlightPlan plan,
+        CancellationTokenSource departure)
+    {
+        try
+        {
+            await tablet.VerifyOrRefreshOfpAsync(plan, departure.Token);
+            if (!ReferenceEquals(_fullFlightDeparture, departure)) return;
+            _fullFlightNativeImportVerified = true;
+            AppendDashboardLog($"Full Flight verified the current tablet OFP for {plan.RouteLabel} {plan.FlightNumber}.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or WebSocketException or OperationCanceledException
+            or IOException or InvalidOperationException)
+        {
+            if (!ReferenceEquals(_fullFlightDeparture, departure)) return;
+            AppLog.Write($"Full Flight tablet OFP refresh failed: {ex}");
+            _fullFlightMcduStatus = ex is InvalidOperationException ? ex.Message : "The tablet OFP refresh timed out.";
+        }
     }
 
     private void AdvanceFullFlightTabletLoad(AircraftState state, ImportedFlightPlan plan, DateTime now)
@@ -571,7 +622,7 @@ internal sealed partial class CopilotService
         }
 
         RestoreFullFlightGsxPassengerCount();
-        if (_settings.EnableGsxIntegration && _gsxInstallation != null
+        if (!QuickDepartActive && _settings.EnableGsxIntegration && _gsxInstallation != null
             && (state.GsxBoardingServiceCompleted || _gsx.Snapshot.BoardingCompletedThisFlight && state.GsxBoardedTotal > 0)
             && state.GsxBoardedTotal != plan.PassengerCount)
         {
@@ -645,11 +696,12 @@ internal sealed partial class CopilotService
         try
         {
             var token = departure.Token;
-            await tablet.PrepareRouteAsync(plan, !sayIntentionsActive, token);
+            var arrival = await tablet.PrepareRouteAsync(plan, !sayIntentionsActive, token);
             if (!ReferenceEquals(_fullFlightDeparture, departure)) return;
             AppendDashboardLog(sayIntentionsActive
                 ? "Full Flight verified the active FMGS route."
                 : "Full Flight verified the active FMGS route and filed it with built-in ATC.");
+            AppendDashboardLog($"Full Flight verified FMGS arrival at {plan.DestinationIcao}: {arrival}.");
             _fullFlightMcduStatus = "FMGS route verified. Entering INIT B and calculating takeoff performance.";
             var weights = await tablet.ReadDepartureWeightsAsync(plan, token);
             AppendDashboardLog($"Full Flight verified live departure weights. ZFW {weights.ZeroFuelKg:N0} kg, estimated takeoff {weights.TakeoffKg:N0} kg.");
@@ -737,6 +789,8 @@ internal sealed partial class CopilotService
         if (!_settings.EnableGsxIntegration || _gsxInstallation == null) return false;
         // GSX still reports boarding in progress while the baggage loaders finish.
         if (_state?.GsxBoardingState is 4 or 5) return true;
+        // An external GSX service already in progress must clear the stand.
+        if (QuickDepartActive) return _gsx.Snapshot.PendingAction == GsxDepartureAction.Boarding;
         if (_state?.GsxBoardingServiceCompleted == true)
         {
             _gsx.SetBoardingCompletedThisFlight(true);
@@ -814,6 +868,7 @@ internal sealed partial class CopilotService
         var active = _fullFlight.IsActive || _fullFlightDeparture != null || _fullFlightPushback != null
             || _fullFlightTaxi != null || _fullFlightAirborne != null;
         var blocker = active ? null : FullFlightStartBlocker(DateTime.UtcNow);
+        _quickDepartToggle!.Enabled = !active;
         _fullFlightStartButton.Enabled = !active && blocker == null;
         _fullFlightPauseButton!.Enabled = _fullFlight.IsActive && _fullFlight.Plan != null;
         _fullFlightPauseButton.Text = _fullFlight.IsPaused ? "Resume" : "Pause";

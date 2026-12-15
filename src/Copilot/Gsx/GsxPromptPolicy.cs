@@ -172,6 +172,16 @@ internal static class GsxPromptPolicy
         return null;
     }
 
+    public static int? FindKeepPushbackAction(GsxMenuSnapshot menu)
+    {
+        if (Normalize(menu.Title) != "interrupt pushback" || menu.Choices.Count != 2
+            || !menu.Choices.Any(choice => Normalize(choice) is "yes" or "yes gsx choice" or "yes gsx default choice"))
+            return null;
+        for (var index = 0; index < menu.Choices.Count; index++)
+            if (Normalize(menu.Choices[index]) is "no" or "no gsx choice" or "no gsx default choice") return index;
+        return null;
+    }
+
     public static int? FindContinuePushbackAction(GsxMenuSnapshot menu)
     {
         if (menu.IsEmpty || !IsRootServicesMenu(menu))

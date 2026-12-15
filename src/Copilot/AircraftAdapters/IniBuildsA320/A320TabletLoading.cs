@@ -58,6 +58,37 @@ internal sealed partial class A320TabletLoading
     public string DescribeWeights(AircraftState state) =>
         $"Payload {state.A320PayloadKg:N0}/{_payloadKg:N0} kg · fuel {state.FuelOnBoardKg:N0}/{_fuelKg:N0} kg.";
 
+    public async Task VerifyOrRefreshOfpAsync(ImportedFlightPlan plan, CancellationToken sessionToken)
+    {
+        if (plan.GeneratedUtc is not { } generated || string.IsNullOrWhiteSpace(plan.FlightNumber))
+            throw new InvalidOperationException("The SimBrief plan is missing its release time or callsign.");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = timeout.Token;
+        var serializer = CreateSerializer();
+        using var socket = await ConnectAsync(serializer, token).ConfigureAwait(false);
+        var requestId = 0;
+        var expected = serializer.Serialize(new
+        {
+            airports = _airports,
+            number = plan.FlightNumber.Trim().ToUpperInvariant(),
+            route = plan.OriginIcao + "-" + plan.DestinationIcao,
+            release = generated.ToUniversalTime().ToString("HHmm ddMMMyy", System.Globalization.CultureInfo.InvariantCulture)
+                .ToUpperInvariant()
+        });
+        Task<string?> EvaluateAsync(string action) => EvaluateTabletAsync(socket, serializer, ++requestId,
+            BuildTabletExpression(expected, action, OfpControls), token);
+
+        if (await EvaluateAsync("ofp-verify").ConfigureAwait(false) == "verified") return;
+        await WaitForComputerAsync(EvaluateAsync, "ofp-open", "ready",
+            "The aircraft tablet could not open its SimBrief OFP page.", token).ConfigureAwait(false);
+        if (await EvaluateAsync("ofp-request").ConfigureAwait(false) != "requested")
+            throw new InvalidOperationException("The aircraft tablet could not request the current SimBrief release.");
+        await WaitForComputerAsync(EvaluateAsync, "ofp-verify", "verified",
+            "The tablet did not show the same SimBrief release, route and callsign as Copilot.", token).ConfigureAwait(false);
+    }
+
     public async Task ApplyAsync(CancellationToken sessionToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
@@ -287,7 +318,8 @@ internal sealed partial class A320TabletLoading
             const airports = ["INI_DEP_ICAO_EFB", "INI_DEP_ICAO2_EFB", "INI_ARR_ICAO_EFB", "INI_ARR_ICAO2_EFB"];
             const tablet = document.querySelector("ini-efb-a320neo");
             const onGround = sim("SIM ON GROUND", "bool");
-            const climbAltitude = action.startsWith("climb-fcu-altitude-");
+            const climbAltitude = action.startsWith("climb-fcu-altitude-") || action === "airborne-identity"
+                || action === "arrival-ils" || action.startsWith("arrival-radio-");
             if (!tablet || airports.some((name, i) => sim("L:" + name, "number") !== expected.airports[i]))
                 return "blocked";
             if (climbAltitude) {
@@ -307,7 +339,8 @@ internal sealed partial class A320TabletLoading
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)) return "blocked";
             } else if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5
                     || (action === "attached-tug-end-identity"
-                        || action === "attached-tug-identity" && Math.abs(sim("GROUND VELOCITY", "knots")) <= 1)
+                        || action === "attached-tug-identity"
+                            && Math.abs(sim("GROUND VELOCITY", "knots")) <= expected.maximumFrozenTowSpeed)
                         && sim("L:FSDT_GSX_DEPARTURE_STATE", "number") === 5
                         && sim("L:FSDT_GSX_BYPASS_PIN", "number") === 1
                         && sim("L:FSDT_VAR_Frozen", "number") === 1)
@@ -352,6 +385,27 @@ internal sealed partial class A320TabletLoading
                 return click("#applyLoadButton") ? "applied" : "waiting";
             }
             if (action === "instant") return click("#startLoad_instant") ? "started" : "waiting";
+            return "blocked";
+        """;
+
+    private const string OfpControls = """
+            if (action === "ofp-verify") {
+                const text = control("#ofp");
+                if (!text) return "waiting";
+                const match = text.textContent.split("\n").slice(0, 12).some(line => {
+                    const words = line.trim().toUpperCase().split(/\s+/);
+                    const release = words.indexOf("RELEASE");
+                    return words[0] === expected.number && words.indexOf(expected.route) >= 0
+                        && words.indexOf("A20N") >= 0 && release >= 0
+                        && words.slice(release + 1, release + 3).join(" ") === expected.release;
+                });
+                return match ? "verified" : "waiting";
+            }
+            if (action === "ofp-open")
+                return visible(control("#simbriefDlButtonDash")) || visible(control("#simbriefDlButtonOFP"))
+                    ? "ready" : click(".sidebar-button[rel=dash]") ? "waiting" : "blocked";
+            if (action === "ofp-request")
+                return click("#simbriefDlButtonDash") || click("#simbriefDlButtonOFP") ? "requested" : "blocked";
             return "blocked";
         """;
 

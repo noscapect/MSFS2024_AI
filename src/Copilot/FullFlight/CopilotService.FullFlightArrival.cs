@@ -1,0 +1,225 @@
+using Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
+using Msfs2024Ai.Copilot.Diagnostics;
+using Msfs2024Ai.Copilot.FullFlight;
+using Msfs2024Ai.Copilot.Procedures;
+
+namespace Msfs2024Ai.Copilot;
+
+internal sealed partial class CopilotService
+{
+    private static void ApplyArrivalClearance(FullFlightAirborne flight, A320TabletLoading.ArrivalClearance clearance)
+    {
+        if (clearance.Heading.HasValue) Volatile.Write(ref flight.ArrivalVector, clearance);
+        else if (clearance.Land) Volatile.Write(ref flight.LandingClearance, clearance);
+        else Volatile.Write(ref flight.ApproachClearance, clearance);
+    }
+
+    private void AdvanceFullFlightArrival(FullFlightAirborne flight, AircraftState state, DateTime now)
+    {
+        state.FullFlightArrivalStarted = true;
+        state.FullFlightLandingVerified = flight.TouchdownVerified;
+        if (flight.TouchdownVerified)
+        {
+            if (_procedureRunner.Definition == A320AirborneFlows.ApproachAndLanding
+                && _procedureRunner.Status == ProcedureStatus.Completed && state.ParkingBrakeSet)
+                EndFullFlightAirborne("Flow 10 complete. Landing verified and the aircraft is stopped on the runway.", abort: false);
+            return;
+        }
+
+        var data = flight.Sensors;
+        if (!data.Ap1Engaged) return;
+        var approach = Volatile.Read(ref flight.ApproachClearance);
+        var landing = Volatile.Read(ref flight.LandingClearance);
+        var runway = approach?.Runway ?? landing?.Runway ?? flight.Plan.DestinationRunway;
+        if (runway != flight.Plan.DestinationRunway || (landing != null && landing.Runway != runway))
+        {
+            flight.Status = $"ATC assigned runway {landing?.Runway ?? runway}; the FMGS is loaded for {flight.Plan.DestinationRunway}.";
+            return;
+        }
+
+        if (!_completedProcedureIds.Contains(A320ProcedureLibrary.DescentPreparation.Id)
+            && _procedureRunner.Definition != A320AirborneFlows.DescentPreparation)
+            StartProcedure(A320AirborneFlows.DescentPreparation);
+
+        if (!data.IlsCaptured && data.LocalizerCaptured == 0 && Volatile.Read(ref flight.ArrivalVector)?.Heading is int heading
+            && now - flight.LastArrivalVector >= TimeSpan.FromSeconds(2)
+            && (data.ManagedHeading || Math.Abs(TaxiPosition.Turn(data.SelectedHeading, heading)) > 1))
+        {
+            flight.LastArrivalVector = now;
+            if (data.ManagedHeading) SendA320FlightCommand("1 (>L:INI_FCU_SELECTED_HEADING_BUTTON)");
+            SendA320FlightCommand($"{heading} (>K:HEADING_BUG_SET)");
+        }
+
+        var distance = state.ApproachDistanceToTouchdownNm;
+        if (distance is >= 0 and <= 30)
+            SetFullFlightArrivalSpeed(flight, data, ArrivalSpeedTarget(state, data.LandingWeightKg, distance.Value), now);
+
+        if (flight.ArrivalIls == null) LoadFullFlightArrivalIls(flight, runway, now);
+        if (flight.ArrivalIls is not { } ils)
+        {
+            flight.Status = $"Loading ILS {runway} from simulator navdata.";
+            return;
+        }
+        state.FullFlightArrivalIlsReady = true;
+        if (_completedProcedureIds.Contains(A320ProcedureLibrary.DescentPreparation.Id)
+            && _procedureRunner.Definition != A320AirborneFlows.ApproachAndLanding)
+            StartProcedure(A320AirborneFlows.ApproachAndLanding);
+
+        var ilsTuned = TunedToIls(state.Nav1ActiveFrequencyMhz, ils.FrequencyHz)
+            && TunedToIls(state.Nav2ActiveFrequencyMhz, ils.FrequencyHz);
+        if (ilsTuned && !flight.ArrivalRadioVerified)
+            AppendDashboardLog($"Full Flight verified ILS {runway} on both radios at {ils.FrequencyHz / 1e6:F2} MHz.");
+        flight.ArrivalRadioVerified = ilsTuned;
+        if (!ilsTuned && data.GlideSlopeCaptured == 0) AdvanceFullFlightRadioTuning(flight, ils, now);
+
+        var courseError = Math.Abs(TaxiPosition.Turn(data.MagneticHeading, ils.Course));
+        var signal = state.Nav1HasLocalizer && state.Nav1HasGlideslope;
+        if (ilsTuned && state.Nav1HasLocalizer && (approach != null || landing != null) && distance is >= 1 and <= 23 && courseError <= 65
+            && !flight.ApproachCommanded && !data.ApproachArmed && !data.IlsCaptured)
+        {
+            flight.ApproachCommanded = true;
+            SendA320FlightCommand("1 (>L:AP7_BUTTON)");
+            AppendDashboardLog($"Full Flight requested APPR for ILS {runway} at {distance:F1} NM.");
+        }
+        if ((data.ApproachArmed || data.IlsCaptured) && data.Ap2Light == 0 && flight.LastSecondAutopilot == default)
+        {
+            flight.LastSecondAutopilot = now;
+            SendA320FlightCommand("1 (>L:INI_AP2_BUTTON)");
+        }
+
+        var height = state.RadioHeightFeet > 0 ? state.RadioHeightFeet : data.Agl;
+        var configured = state.GearHandleDown && state.FlapsAtDetent(4) && state.GroundSpoilersArmed;
+        var autoland = ilsTuned && signal && data.IlsCaptured && data.Ap2Light == 1;
+        if (autoland && configured && landing?.Runway == runway && courseError <= 15 && !flight.LandingGuidanceVerified)
+        {
+            flight.LandingGuidanceVerified = true;
+            AppendDashboardLog($"Full Flight verified ILS {runway} capture, both autopilots, landing configuration and Tower clearance.");
+        }
+        // LAND/FLARE may supersede LOC/G/S annunciations close to the runway.
+        if (height > 350 && (!autoland || !configured || landing?.Runway != runway)) flight.LandingGuidanceVerified = false;
+        if (flight.LandingGuidanceVerified && height is > 0 and <= 35 && !data.Idle)
+            SendFlightThrottle(flight.Throttle.Commands(0));
+
+        var tooLowWithoutAutoland = height is > 0 and <= 300 && distance is >= 0 and <= 2;
+        var aboveGlidepathAtThreshold = height > 900 && distance is >= 0 and <= 1.2 && !data.IlsCaptured;
+        if (!flight.LandingGuidanceVerified && (tooLowWithoutAutoland || aboveGlidepathAtThreshold))
+        {
+            BeginFullFlightGoAround(flight, $"ILS {runway} autoland did not verify (LOC {(data.LocalizerCaptured != 0)}, G/S {(data.GlideSlopeCaptured != 0)}, AP2 {(data.Ap2Light == 1)}, landing clearance {(landing != null)}, landing configuration {configured}).", now);
+            return;
+        }
+
+        flight.Status = flight.LandingGuidanceVerified ? $"Autoland tracking ILS {runway}."
+            : !ilsTuned ? $"Tuning ILS {runway}."
+            : approach == null && landing == null ? $"Following the arrival. Waiting for ILS {runway} clearance."
+            : flight.ApproachCommanded ? $"Intercepting ILS {runway}."
+            : $"Preparing to intercept ILS {runway}.";
+    }
+
+    private void AdvanceFullFlightRadioTuning(FullFlightAirborne flight, A320TabletLoading.ArrivalIls ils, DateTime now)
+    {
+        if (flight.ArrivalIlsTune is { IsCompleted: false }) return;
+        if (flight.ArrivalIlsTune?.Exception is { } error)
+            AppLog.Write($"Full Flight RAD NAV: {error.GetBaseException().Message}");
+        flight.ArrivalIlsTune = null;
+        if (now < flight.NextIlsTune || A320TabletLoading.FromPlan(flight.Plan) is not { } tablet) return;
+        flight.NextIlsTune = now.AddSeconds(15);
+        flight.ArrivalIlsTune = tablet.TuneArrivalIlsAsync(ils, flight.Cancellation.Token);
+    }
+
+    private void SetFullFlightArrivalSpeed(FullFlightAirborne flight, A320FlightSensors data, int target, DateTime now)
+    {
+        if (flight.LastArrivalSpeedTarget != target)
+        {
+            if (flight.LastArrivalSpeedTarget == 0) SendInputEventPulse(3885804188536157629UL);
+            flight.LastArrivalSpeedTarget = target;
+            flight.LastApproachSpeed = now;
+            SendFullFlightIndexedTarget(CopilotEvent.FullFlightSetSpeed, (uint)target, 0);
+            return;
+        }
+        if (Math.Abs(data.SelectedSpeed - target) <= 2 || now - flight.LastApproachSpeed < TimeSpan.FromMilliseconds(250)) return;
+        flight.LastApproachSpeed = now;
+        SendA320FlightCommand(data.SelectedSpeed > target ? "1 (>L:INI_AIRSPEED_DIAL_DN_COMMAND)"
+            : "1 (>L:INI_AIRSPEED_DIAL_UP_COMMAND)");
+    }
+
+    private void BeginFullFlightGoAround(FullFlightAirborne flight, string reason, DateTime now)
+    {
+        flight.LandingGuidanceVerified = false;
+        flight.StopReason = reason;
+        flight.GoAroundStartAltitude = flight.Sensors.Altitude;
+        SetDepartureStage(flight, DepartureStage.GoAround, "Going around. " + reason, now);
+        AppendDashboardLog(flight.Status);
+        SendFlightThrottle(flight.Throttle.TakeoffCommands());
+    }
+
+    private void FlyFullFlightGoAround(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
+    {
+        if (data.OnGround != 0 || now - flight.Since > TimeSpan.FromSeconds(40))
+        {
+            EndFullFlightAirborne(flight.StopReason + " Go-around recovery could not be verified. Control returned.", abort: true);
+            return;
+        }
+        flight.GoAroundClimbVerified |= data.VerticalSpeed > 400 && data.Agl > 450
+            && data.Altitude >= flight.GoAroundStartAltitude + 500 && data.Ias >= 135;
+        if (flight.GoAroundClimbVerified && data.ClimbDetent)
+        {
+            EndFullFlightAirborne(flight.StopReason + " Go-around climb and CLB thrust verified. Control returned.", abort: true);
+            return;
+        }
+        if (now - flight.LastClimbCommand < TimeSpan.FromSeconds(1)) return;
+        flight.LastClimbCommand = now;
+        SendFlightThrottle(flight.GoAroundClimbVerified ? flight.Throttle.ClimbCommands() : flight.Throttle.TakeoffCommands());
+    }
+
+    private void LoadFullFlightArrivalIls(FullFlightAirborne flight, string runway, DateTime now)
+    {
+        if (flight.ArrivalIlsLookup is { IsCompleted: true } lookup)
+        {
+            flight.ArrivalIlsLookup = null;
+            if (lookup.Status == TaskStatus.RanToCompletion)
+            {
+                flight.ArrivalIls = lookup.Result;
+                return;
+            }
+            if (lookup.Exception is { } error) AppLog.Write($"Full Flight arrival navdata: {error.GetBaseException().Message}");
+            flight.NextIlsLookup = now.AddSeconds(10);
+        }
+        if (flight.ArrivalIlsLookup == null && now >= flight.NextIlsLookup && A320TabletLoading.FromPlan(flight.Plan) is { } tablet)
+            flight.ArrivalIlsLookup = tablet.ReadArrivalIlsAsync(flight.Plan.DestinationIcao, runway, flight.Cancellation.Token);
+    }
+
+    internal static bool TunedToIls(double frequencyMhz, int ilsFrequencyHz) => Math.Abs(frequencyMhz * 1000000 - ilsFrequencyHz) < 1000;
+
+    internal static int ArrivalSpeedTarget(AircraftState state, double landingWeightKg, double distance)
+    {
+        if (state.FlapsAtDetent(4)) return landingWeightKg is >= 42000 and <= 85000
+            ? (int)Math.Round(TaxiPosition.Clamp(138 * Math.Sqrt(landingWeightKg / 65000), 128, 156)) : 145;
+        if (state.FlapsAtDetent(3)) return state.EffectiveApproachFlapsFullSpeedKnots - 8;
+        if (state.FlapsAtDetent(2)) return state.GearHandleDown ? state.EffectiveApproachFlaps3SpeedKnots - 8
+            : Math.Min(state.EffectiveApproachFlaps3SpeedKnots, state.ApproachGearSpeedKnots) - 5;
+        if (state.FlapsAtDetent(1)) return state.EffectiveApproachFlaps2SpeedKnots - 8;
+        return distance <= 20 ? state.EffectiveApproachFlaps1SpeedKnots - 10 : 220;
+    }
+
+    private void RollOutFullFlightLanding(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
+    {
+        if (data.OnGround == 0) return;
+        if (!flight.TouchdownVerified)
+        {
+            flight.TouchdownVerified = true;
+            flight.ControlsOwned = true;
+            flight.Status = "Touchdown verified. Braking on the runway.";
+            AppendDashboardLog($"Full Flight verified touchdown at {data.GroundSpeed:F0} kt.");
+        }
+        if (!data.Idle) SendFlightThrottle(flight.Throttle.Commands(0));
+        // Autoland keeps lateral control during rollout. Apply toe braking only near taxi speed.
+        if (data.GroundSpeed > 35)
+        {
+            if (_state?.AutobrakesActive != true) SendTaxiBrakes(0.65);
+            return;
+        }
+        SendTaxiGroundControls(0, 0.9);
+        if (data.GroundSpeed <= 0.5 && data.ParkingBrake == 0)
+            SendFullFlightPushbackEvent(CopilotEvent.SetPushbackParkingBrake, 1);
+    }
+}

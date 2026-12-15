@@ -29,6 +29,8 @@ public sealed class A320TaxiTests
         var taxi = throttle.Commands(A320TaxiThrottle.MaximumTaxiDemand);
         Assert.IsTrue(taxi.First > idle.First && taxi.First < -4500);
         Assert.IsTrue(taxi.Second > idle.Second && taxi.Second < -4500);
+        var rolling = throttle.Commands(A320TaxiThrottle.MaximumRollingDemand);
+        Assert.IsTrue(rolling.First > taxi.First && rolling.Second > taxi.Second);
         Assert.AreEqual(idle, throttle.Commands(1));
         Assert.IsNull(A320TaxiThrottle.Parse(new[] { "[axis_1]", "idle_min=-0.55", "idle_max=-0.45", "climb_min=0" }));
     }
@@ -44,6 +46,26 @@ public sealed class A320TaxiTests
             "Taxi to and hold short of runway 07R via taxiway A B. Cross runway 01."));
         Assert.AreEqual(6000, A320TabletLoading.ParseInitialIfrAltitude(
             "KLM 1701, is cleared to Schiphol. Climb via SID maintain 6,000 ft. Expect 15,000 ft ten minutes after departure."));
+    }
+
+    [TestMethod]
+    public void AddsThrustForSustainedLowSpeedAndDropsTheBoostNearTheHold()
+    {
+        var route = new A320TaxiRoute("07R", new[]
+        {
+            new TaxiLeg(new TaxiPosition(0, 0), new TaxiPosition(0, 500), 25)
+        }, new TaxiPosition(0, 524));
+        var driver = new A320TaxiController(route);
+        var now = DateTime.UtcNow;
+        var initial = driver.Update(new TaxiPosition(0, 10), 0, 5, 5, now);
+        Assert.AreEqual(0.13, initial.Throttle, 0.001);
+        var rolling = initial;
+        for (var index = 1; index <= 16; index++)
+            rolling = driver.Update(new TaxiPosition(0, 10 + index * 1.3), 0, 5, 5, now.AddSeconds(index * 0.5));
+        Assert.AreEqual(A320TaxiThrottle.MaximumRollingDemand, rolling.Throttle, 0.001);
+        var approach = driver.Update(new TaxiPosition(0, 480), 0, 9, 9, now.AddSeconds(8.5));
+        Assert.AreEqual(0, approach.Throttle);
+        Assert.IsTrue(approach.Brake > 0);
     }
 
     [TestMethod]

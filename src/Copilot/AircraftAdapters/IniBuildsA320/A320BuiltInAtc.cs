@@ -45,7 +45,8 @@ internal sealed partial class A320TabletLoading
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
         var serializer = CreateSerializer();
-        var expected = serializer.Serialize(new { airports = _airports });
+        var expected = serializer.Serialize(new { airports = _airports,
+            maximumFrozenTowSpeed = FullFlight.A320PushbackSession.MaximumFrozenGsxTowSpeed });
         string? identity;
         using (var cockpit = await ConnectAsync(serializer, token).ConfigureAwait(false))
             identity = await EvaluateTabletAsync(cockpit, serializer, 1,
@@ -152,11 +153,16 @@ internal sealed partial class A320TabletLoading
         using var cockpit = await ConnectAsync(serializer, token).ConfigureAwait(false);
         var action = (airborne ? "climb-fcu-altitude-" : "fcu-altitude-") + altitude.ToString(CultureInfo.InvariantCulture);
         var expression = BuildTabletExpression(expected, action, AtcCockpitControls);
+        var consecutiveReadbacks = 0;
         for (var attempt = 1; attempt <= 95; attempt++)
         {
             var result = await EvaluateTabletAsync(cockpit, serializer, attempt, expression, token).ConfigureAwait(false);
-            if (result == "ready") return;
-            if (result != "dialing") break;
+            if (result == "ready")
+            {
+                if (++consecutiveReadbacks >= 2) return;
+            }
+            else if (result == "dialing") consecutiveReadbacks = 0;
+            else break;
             await Task.Delay(180, token).ConfigureAwait(false);
         }
         throw new InvalidOperationException($"Could not verify the FCU at the cleared altitude of {altitude} ft.");
@@ -385,7 +391,7 @@ internal sealed partial class A320TabletLoading
         """;
 
     private const string AtcCockpitControls = """
-        if (action === "identity" || action.startsWith("attached-tug-") || action === "taxi-identity") {
+        if (action === "identity" || action.startsWith("attached-tug-") || action === "taxi-identity" || action === "airborne-identity") {
             if (action.startsWith("attached-tug-") && !sim("ATC CLEARED IFR", "bool")) return "blocked";
             const number = String(sim("ATC FLIGHT NUMBER", "string") || "").trim();
             const airline = String(sim("ATC AIRLINE", "string") || "").trim();
@@ -400,9 +406,11 @@ internal sealed partial class A320TabletLoading
                 return "blocked";
             if (Math.abs(current - target) < 10) return "ready";
             const scale = sim("L:INI_ALTITUDE_STATE", "number");
-            const thousands = Math.abs(current - target) >= 1000 && (target % 1000 === 0 || Math.abs(current - target) >= 1500);
+            const thousands = Math.abs(current - target) >= 1000 && target % 1000 === 0;
             if ((scale === 1) !== thousands) {
-                SimVar.SetSimVarValue("L:INI_FCU_ALTITUDE_MODE_COMMAND", "number", thousands ? 1 : 0);
+                // Airborne fine increments are selected by the native FCU input event.
+                if (!action.startsWith("climb-fcu-altitude-") || target % 1000 === 0)
+                    SimVar.SetSimVarValue("L:INI_FCU_ALTITUDE_MODE_COMMAND", "number", thousands ? 1 : 0);
             } else {
                 const knob = current < target ? "L:INI_ALTITUDE_DIAL_UP_COMMAND" : "L:INI_ALTITUDE_DIAL_DN_COMMAND";
                 if (!sim(knob, "number")) SimVar.SetSimVarValue(knob, "number", 1);

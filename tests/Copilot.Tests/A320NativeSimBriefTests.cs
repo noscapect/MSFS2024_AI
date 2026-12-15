@@ -9,6 +9,28 @@ namespace Copilot.Tests;
 public sealed class A320NativeSimBriefTests
 {
     [TestMethod]
+    [DataRow("KLM 1701, descend to 3300 feet, QNH 1038.", 1038)]
+    [DataRow("KLM 1701, QNH 998.", 998)]
+    [DataRow("KLM 1701, descend to 3300 feet.", 0)]
+    [DataRow("KLM 1701, QNH 3002.", 0)]
+    public void ArrivalQnhReadsControllerPressureInHectopascals(string message, int expected) =>
+        Assert.AreEqual(expected, A320TabletLoading.ReadArrivalQnh(message) ?? 0);
+
+    [TestMethod]
+    [DataRow("KLM 1701, proceed direct SPL.", true)]
+    [DataRow("KLM 1701, cleared via SPL.", true)]
+    [DataRow("KLM 1701, fly direct to the Schiphol VOR.", true)]
+    [DataRow("KLM 1701, cleared ILS runway 06 approach.", false)]
+    [DataRow("KLM 1701, cleared ILS runway 06 approach via SPL.", true)]
+    [DataRow("KLM 1701, expect direct to SPL.", false)]
+    [DataRow("KLM 1701, do not proceed direct SPL.", false)]
+    [DataRow("KLM 1701, unable direct to SPL.", false)]
+    [DataRow("KLM 1701, proceed direct SPL after RIVER.", false)]
+    [DataRow("KLM 1701, proceed direct SPLIT.", false)]
+    public void SchipholVorRequiresAnExplicitAtcInstruction(string message, bool expected) =>
+        Assert.AreEqual(expected, A320TabletLoading.ClearsSchipholVor(message));
+
+    [TestMethod]
     [DataRow("2 - [ Tune Brussels Clearance on 121.955 ]", "Tune Brussels Clearance on 121.955")]
     [DataRow("1 - Request IFR Clearance", "Request IFR Clearance")]
     [DataRow("0 - [Acknowledge IFR Clearance]", "Acknowledge IFR Clearance")]

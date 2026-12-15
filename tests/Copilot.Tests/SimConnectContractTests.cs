@@ -58,9 +58,9 @@ public sealed class SimConnectContractTests
     [TestMethod]
     public void MarshaledDataLayoutsRemainStable()
     {
-        Assert.AreEqual(1816, Marshal.SizeOf<AircraftData>());
-        Assert.AreEqual(1552, Marshal.OffsetOf<AircraftData>(nameof(AircraftData.LatitudeDegrees)).ToInt32());
-        Assert.AreEqual(1560, Marshal.OffsetOf<AircraftData>(nameof(AircraftData.LongitudeDegrees)).ToInt32());
+        Assert.AreEqual(1824, Marshal.SizeOf<AircraftData>());
+        Assert.AreEqual(1560, Marshal.OffsetOf<AircraftData>(nameof(AircraftData.LatitudeDegrees)).ToInt32());
+        Assert.AreEqual(1568, Marshal.OffsetOf<AircraftData>(nameof(AircraftData.LongitudeDegrees)).ToInt32());
         Assert.AreEqual(48, Marshal.SizeOf<FlightCalloutData>());
         Assert.AreEqual(8, Marshal.SizeOf<GsxValue>());
         Assert.AreEqual(1024, Marshal.SizeOf<MobiFlightMessage>());

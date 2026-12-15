@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Msfs2024Ai.Copilot.SimBrief;
 
@@ -5,7 +6,107 @@ namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 
 internal sealed partial class A320TabletLoading
 {
-    public async Task PrepareRouteAsync(ImportedFlightPlan plan, bool fileWithSimulatorAtc, CancellationToken sessionToken)
+    internal sealed record ArrivalIls(int FrequencyHz, double Course);
+
+    internal async Task TuneArrivalIlsAsync(ArrivalIls ils, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var serializer = CreateSerializer();
+        using var socket = await ConnectAsync(serializer, timeout.Token).ConfigureAwait(false);
+        var settings = serializer.Serialize(new { airports = _airports });
+        var request = 0;
+        Task<string?> ReadAsync(string action) => EvaluateTabletAsync(socket, serializer, ++request,
+            BuildTabletExpression(settings, action, ArrivalRadioControls), timeout.Token);
+        await WaitForComputerAsync(ReadAsync, "arrival-radio-open", "ready", "The captain MCDU F-PLN page did not open.", timeout.Token)
+            .ConfigureAwait(false);
+        var radioPage = await WaitForComputerAsync(ReadAsync, "arrival-radio-page", "rad-nav:", "The captain MCDU RAD NAV page did not open.",
+            timeout.Token, acceptPrefix: true).ConfigureAwait(false);
+        if (!int.TryParse(radioPage.Substring("rad-nav:".Length), out var page))
+            throw new InvalidOperationException("The MCDU RAD NAV page could not be verified.");
+        var frequency = (ils.FrequencyHz / 1e6).ToString("F2", CultureInfo.InvariantCulture);
+        var keys = new[] { "CLR" }.Concat(frequency.Select(digit => digit == '.' ? "DECIMAL" : digit.ToString())).Append("LSK3L");
+        foreach (var key in keys)
+        {
+            if (await ReadAsync($"arrival-radio-key-{page}-{key}").ConfigureAwait(false) != "ready")
+                throw new InvalidOperationException("The aircraft interrupted the RAD NAV ILS entry.");
+            await Task.Delay(180, timeout.Token).ConfigureAwait(false);
+        }
+    }
+
+    private const string ArrivalRadioControls = """
+        const page = sim("L:INI_FMC_PAGE1", "number");
+        if (sim("L:FMGS1_ACTIVE_SUBSYSTEM", "number") !== 1) return "blocked";
+        const press = key => SimVar.SetSimVarValue("L:INI_MCDU1_" + key, "number", 1);
+        if (action === "arrival-radio-open") {
+            if (page === 4) {
+                press("RADNAV");
+                return "ready";
+            }
+            if (!sim("L:INI_MCDU1_FPLAN", "number")) press("FPLAN");
+            return "waiting";
+        }
+        if (action === "arrival-radio-page") return page !== 4 && page > 0 ? "rad-nav:" + page : "waiting";
+        const key = /^arrival-radio-key-(\d+)-(CLR|[0-9]|DECIMAL|LSK3L)$/.exec(action);
+        if (!key || Number(key[1]) !== page || page === 4) return "blocked";
+        press(key[2]);
+        return "ready";
+        """;
+
+    internal async Task<ArrivalIls> ReadArrivalIlsAsync(string airport, string runway, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var serializer = CreateSerializer();
+        using var socket = await ConnectAsync(serializer, timeout.Token).ConfigureAwait(false);
+        var expected = serializer.Serialize(new { airports = _airports, airport, runway });
+        var expression = BuildTabletExpression(expected, "arrival-ils", ArrivalFacilityControls);
+        var request = 0;
+        var response = await WaitForComputerAsync(action => EvaluateTabletAsync(socket, serializer, ++request,
+            expression, timeout.Token), "arrival-ils", "ready:", "No ILS facility was available for the assigned runway.",
+            timeout.Token, acceptPrefix: true).ConfigureAwait(false);
+        var fields = response.Split(':');
+        if (fields.Length != 3 || !int.TryParse(fields[1], out var frequency) || frequency is < 108100000 or > 111950000
+            || !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var course)
+            || course is < 0 or >= 360 || double.IsNaN(course))
+            throw new InvalidOperationException("The runway ILS frequency or course is invalid.");
+        return new ArrivalIls(frequency, course);
+    }
+
+    private const string ArrivalFacilityControls = """
+        let session = window.__vfoArrivalFacility;
+        if (!session) {
+            session = window.__vfoArrivalFacility = {};
+            session.listener = RegisterViewListener("JS_LISTENER_FACILITY", () => {
+                session.listener.on("SendAirport", airport => {
+                    if (airport.icaoStruct && airport.icaoStruct.ident === session.airport
+                        && Array.isArray(airport.runways) && airport.runways.length) session.facility = airport;
+                });
+                session.ready = true;
+            });
+        }
+        if (!session.ready) return "waiting";
+        if (session.airport !== expected.airport || (!session.facility && Date.now() - session.requestedAt > 2500)) {
+            session.airport = expected.airport;
+            session.facility = null;
+            session.requestedAt = Date.now();
+            // AirportFacilityDataFlags.Runways.
+            Coherent.call("LOAD_AIRPORT_FROM_STRUCT", { __Type: "JS_ICAO", type: "A", region: "", airport: "",
+                ident: expected.airport }, 64).catch(() => {});
+        }
+        if (!session.facility) return "waiting";
+        const designators = ["", "L", "R", "C"];
+        for (const runway of session.facility.runways) {
+            const ends = runway.designation.split("-");
+            const primary = ends[0].padStart(2, "0") + (designators[runway.designatorCharPrimary] || "");
+            const secondary = (ends[1] || "").padStart(2, "0") + (designators[runway.designatorCharSecondary] || "");
+            const ils = primary === expected.runway ? runway.primaryILSFrequency
+                : secondary === expected.runway ? runway.secondaryILSFrequency : null;
+            if (ils && ils.freqMHz > 0) return "ready:" + Math.round(ils.freqMHz * 1000000) + ":" + ils.localizerCourse;
+        }
+        return "unavailable";
+        """;
+    public async Task<string> PrepareRouteAsync(ImportedFlightPlan plan, bool fileWithSimulatorAtc, CancellationToken sessionToken)
     {
         var departureRunway = Runway(plan.OriginRunway);
         var arrivalRunway = Runway(plan.DestinationRunway);
@@ -46,10 +147,12 @@ internal sealed partial class A320TabletLoading
         await WaitForComputerAsync(EvaluateAsync, "route-send", "sent", "The aircraft did not supply a matching SimBrief route.", token);
         // The aircraft temporarily publishes its empty route while rebuilding the FMGS legs.
         await Task.Delay(3500, token).ConfigureAwait(false);
-        await WaitForComputerAsync(EvaluateAsync, "route-verify", "verified",
-            "The aircraft could not verify the SimBrief procedures and route with the selected approach.", token);
+        var arrival = await WaitForComputerAsync(EvaluateAsync, "route-verify", "verified:",
+            "The aircraft could not verify the SimBrief procedures and route with the selected approach.", token,
+            acceptPrefix: true);
         if (fileWithSimulatorAtc)
             await WaitForComputerAsync(EvaluateAsync, "route-file", "filed", "Built-in ATC did not verify receipt of the filed flight plan.", token);
+        return arrival.Substring("verified:".Length);
     }
 
     public async Task PrepareWeightsAsync(ImportedFlightPlan plan, double zfw, double tow, CancellationToken sessionToken)
@@ -101,12 +204,13 @@ internal sealed partial class A320TabletLoading
     }
 
     private static async Task<string> WaitForComputerAsync(Func<string, Task<string?>> evaluate,
-        string action, string result, string error, CancellationToken token, bool acceptKeys = false)
+        string action, string result, string error, CancellationToken token, bool acceptKeys = false, bool acceptPrefix = false)
     {
         for (var attempt = 0; attempt < 32; attempt++)
         {
             var response = await evaluate(action).ConfigureAwait(false);
-            if (response == result || acceptKeys && response?.StartsWith("keys:", StringComparison.Ordinal) == true)
+            if (response == result || acceptKeys && response?.StartsWith("keys:", StringComparison.Ordinal) == true
+                || acceptPrefix && response?.StartsWith(result, StringComparison.Ordinal) == true)
                 return response!;
             if (response != "waiting") break;
             await Task.Delay(300, token).ConfigureAwait(false);
@@ -125,6 +229,38 @@ internal sealed partial class A320TabletLoading
         const sameAirports = route => route && route.departureAirport.ident === expected.origin
             && route.destinationAirport.ident === expected.destination && !route.isVfr;
         const sameRunway = (one, other) => one.number === other.number && one.designator === other.designator;
+        const sameApproach = (one, other) => one.type === other.type && (one.suffix || "") === (other.suffix || "")
+            && sameRunway(one.runway, other.runway);
+        const fix = leg => leg && (leg.fixIcaoStruct ? leg.fixIcaoStruct.ident : String(leg.fixIcao || "").slice(7).trim());
+        const restrictSpl = expected.destination === "EHAM";
+        const usesSpl = legs => legs.some(leg => fix(leg) === "SPL");
+        const selectArrival = (airport, route) => {
+            const star = airport.arrivals.find(item => item.name === expected.star);
+            const designators = ["", "L", "R", "C"];
+            const runwayMatches = item => Number(item.runwayNumber) === Number(expected.arrivalRunway.number)
+                && designators[item.runwayDesignation === undefined ? item.runwayDesignator : item.runwayDesignation]
+                    === expected.arrivalRunway.designator;
+            const starRunway = star && star.runwayTransitions.find(runwayMatches);
+            const starLegs = (starRunway && starRunway.legs.length ? starRunway.legs : star && star.commonLegs) || [];
+            const starExit = fix(starLegs[starLegs.length - 1]);
+            const ils = airport.approaches.filter(item => item.approachType === 4 && runwayMatches(item)
+                && (!restrictSpl || !usesSpl(item.finalLegs)));
+            const matches = [];
+            for (const approach of ils)
+                for (const transition of approach.transitions)
+                    if (starExit && transition.name && fix(transition.legs[0]) === starExit
+                        && (!restrictSpl || !usesSpl(transition.legs)))
+                        matches.push({ approach, transition: transition.name });
+            const prior = route.approach.type === "ILS" && sameRunway(route.approach.runway, expected.arrivalRunway)
+                ? route.approach.suffix : undefined;
+            const selected = matches.find(item => item.approach.approachSuffix === prior && item.transition === route.approachTransition)
+                || matches.find(item => !item.approach.approachSuffix && item.transition === starExit)
+                || matches.find(item => !item.approach.approachSuffix) || matches[0];
+            const approach = selected ? selected.approach
+                : ils.find(item => item.approachSuffix === prior) || ils.find(item => !item.approachSuffix) || ils[0];
+            return { hasIls: !!approach, suffix: approach ? approach.approachSuffix : "",
+                transition: selected ? selected.transition : "" };
+        };
         const request = session => {
             session.requestTime = Date.now();
             session.id = null;
@@ -138,6 +274,14 @@ internal sealed partial class A320TabletLoading
                 session.listener.on("AvionicsRouteRequestResponse", (route, id) => session.response = { route, id });
                 session.ready = true;
             });
+            session.facilities = RegisterViewListener("JS_LISTENER_FACILITY", () => {
+                session.facilities.on("SendAirport", airport => {
+                    if (airport.icaoStruct && airport.icaoStruct.ident === session.destination
+                        && Array.isArray(airport.approaches) && Array.isArray(airport.arrivals))
+                        session.airport = airport;
+                });
+                session.facilitiesReady = true;
+            });
         }
         if (!session.ready) return "waiting";
         if (action === "route-open") {
@@ -148,6 +292,9 @@ internal sealed partial class A320TabletLoading
             session.fileAccepted = false;
             session.filed = null;
             session.checkedExistingClearance = false;
+            session.destination = expected.destination;
+            session.airport = null;
+            session.airportRequested = false;
             request(session);
             return "ready";
         }
@@ -192,6 +339,15 @@ internal sealed partial class A320TabletLoading
         const route = JSON.parse(JSON.stringify(response.route));
         if (!sameAirports(route)) return "blocked";
         if (action === "route-send") {
+            if (!session.airportRequested && session.facilitiesReady) {
+                session.airportRequested = true;
+                session.airportRequestedAt = Date.now();
+                Coherent.call("LOAD_AIRPORT_FROM_STRUCT", route.destinationAirport, 5).catch(() => {});
+            }
+            if (!session.airport && Date.now() - (session.airportRequestedAt || session.requestTime) < 4000) return "waiting";
+            const arrival = session.airport ? selectArrival(session.airport, route) : { hasIls: false, transition: "" };
+            const retainApproach = !arrival.hasIls && route.approach.type
+                && sameRunway(route.approach.runway, expected.arrivalRunway);
             route.departureRunway = expected.departureRunway;
             route.destinationRunway = expected.arrivalRunway;
             route.departure = expected.sid;
@@ -199,10 +355,10 @@ internal sealed partial class A320TabletLoading
             route.arrival = expected.star;
             route.arrivalTransition = expected.starTransition;
             route.cruiseAltitude = { __Type: "JS_FlightAltitude", altitude: expected.altitude / 100, isFlightLevel: true };
-            if (!route.approach.type || !sameRunway(route.approach.runway, expected.arrivalRunway)) {
-                route.approach = { __Type: "JS_ApproachIdentifier", type: "ILS", runway: expected.arrivalRunway, suffix: "" };
-                route.approachTransition = "";
-            }
+            if (!retainApproach)
+                route.approach = { __Type: "JS_ApproachIdentifier", type: "ILS", runway: expected.arrivalRunway,
+                    suffix: arrival.suffix || "" };
+            route.approachTransition = retainApproach && !restrictSpl ? route.approachTransition || "" : arrival.transition;
             const existing = route.enroute;
             route.enroute = expected.fixes.map(fix => existing.find(leg => leg.fixIcao.ident === fix.id
                 && (!leg.hasLatLon || (Math.abs(leg.lat - fix.lat) < .02 && Math.abs(leg.lon - fix.lon) < .02)))
@@ -211,6 +367,7 @@ internal sealed partial class A320TabletLoading
                     referenceIcao: { __Type: "JS_ICAO", type: "", region: "", airport: "", ident: "" }, bearing: 0, distance: 0,
                     name: "", altitude: null });
             session.route = route;
+            session.requestedTransition = route.approachTransition;
             session.stage = "send";
             Coherent.call("SEND_ROUTE_TO_AVIONICS", route).catch(() => session.failed = true);
             return "sent";
@@ -221,8 +378,11 @@ internal sealed partial class A320TabletLoading
         const actual = route.enroute.filter(leg => leg.fixIcao.ident !== "DISCONTI").map(leg => leg.fixIcao.ident);
         const lastFix = route.enroute.filter(leg => leg.fixIcao.ident !== "DISCONTI").length;
         const firstGap = route.enroute.findIndex(leg => leg.fixIcao.ident === "DISCONTI");
-        if (route.departure !== expected.sid || route.arrival !== expected.star || !route.approach.type
-            || !sameRunway(route.approach.runway, expected.arrivalRunway)
+        if (route.departure !== expected.sid || route.arrival !== expected.star
+            || (expected.starTransition && route.arrivalTransition !== expected.starTransition)
+            || !sameApproach(route.approach, session.route.approach)
+            || (route.approachTransition && (session.requestedTransition || restrictSpl)
+                && route.approachTransition !== session.requestedTransition)
             || (route.departureRunway.number && !sameRunway(route.departureRunway, expected.departureRunway))
             || !(sim("L:INI_DEP_RUNWAY_LENGTH", "number") > 0) || !(sim("L:INI_ARR_RUNWAY_LENGTH", "number") > 0)
             || !(JSON.stringify(actual) === JSON.stringify(required.map(fix => fix.id))
@@ -231,7 +391,12 @@ internal sealed partial class A320TabletLoading
             if (Date.now() - session.requestTime >= 1000) request(session);
             return "waiting";
         }
-        return "verified";
+        const approach = route.approach.type + " " + route.approach.runway.number
+            + route.approach.runway.designator + (route.approach.suffix || "");
+        return "verified:" + (route.arrival || "No STAR") + " / " + approach
+            + (route.approachTransition ? " via " + route.approachTransition
+                : session.requestedTransition ? " (" + session.requestedTransition + " requested; transition not confirmed by the FMGS)"
+                    : " (no connected approach transition)");
         """;
 
     private const string McduControls = """

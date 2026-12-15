@@ -4,6 +4,7 @@ internal sealed class A320PushbackSession
 {
     private static readonly TimeSpan BrakeRetryInterval = TimeSpan.FromSeconds(2);
     private const int MaximumBrakeAttempts = 3;
+    internal const double MaximumFrozenGsxTowSpeed = 3;
     private bool? _brakeTarget;
     private int _brakeAttempts;
     private DateTime _nextBrakeAttemptUtc;
@@ -13,19 +14,33 @@ internal sealed class A320PushbackSession
     {
         UseGsx = useGsx;
         StartedUtc = now;
+        StandHeading = state.TrueHeadingDegrees;
         StartLatitude = state.LatitudeDegrees;
         StartLongitude = state.LongitudeDegrees;
     }
 
+    public A320TaxiFacilities Facilities { get; } = new();
+    public double StandHeading { get; }
+    public PushbackLane? Lane { get; private set; }
+    private bool _planned;
+
+    public void PlanLane(string runway)
+    {
+        if (_planned || !Facilities.Received || StartLatitude is not double lat || StartLongitude is not double lon) return;
+        _planned = true;
+        Lane = Facilities.FindPushbackLane(Facilities.Project(lat, lon), StandHeading, runway);
+    }
+
     public bool UseGsx { get; }
     public DateTime StartedUtc { get; }
-    public bool RouteSelected { get; set; }
+    public DateTime? RouteSelectedUtc { get; set; }
+    public bool RouteSelected => RouteSelectedUtc.HasValue;
     public bool DirectionMenuRequested { get; set; }
     public bool StraightGsxRoute { get; set; }
     public bool TugAttached { get; set; }
     public bool BrakeReleaseIssued { get; private set; }
-    public bool GsxBrakeReleaseRequested { get; set; }
-    public bool GsxBrakeSetRequested { get; set; }
+    public bool GsxBrakeReleaseRequested { get; private set; }
+    public bool GsxBrakeSetRequested { get; private set; }
     public DateTime? MovementStartedUtc { get; set; }
     public bool StopRequested { get; set; }
     public DateTime StopRequestedUtc { get; set; }
@@ -44,7 +59,7 @@ internal sealed class A320PushbackSession
 
     public static bool IsFrozenGsxTugAtStand(AircraftState state, bool atEndOfPushback = false) =>
         HasFrozenGsxTug(state)
-        && (Math.Abs(state.GroundSpeedKnots) <= 1 || atEndOfPushback)
+        && (Math.Abs(state.GroundSpeedKnots) <= MaximumFrozenGsxTowSpeed || atEndOfPushback)
         && state.LatitudeDegrees is >= -90 and <= 90 && state.LongitudeDegrees is >= -180 and <= 180
         && A320ParkedDeparture.HasPushbackConfiguration(state)
         && state.EngineModeNormal && !state.A320Engine1MasterOn && !state.A320Engine2MasterOn;
@@ -104,9 +119,23 @@ internal sealed class A320PushbackSession
             ? (state.GsxPushbackFrozen || state.GsxBypassPin) && DisplacementMeters(state) >= 1
             : state.NativePushbackAttached && state.LongitudinalVelocityKnots is < -0.15);
 
-    public bool RequiresStop(AircraftState state, DateTime now) =>
-        (!UseGsx || StraightGsxRoute) && MovementStartedUtc is DateTime movingSince
-        && (DisplacementMeters(state) >= 30 || now - movingSince >= TimeSpan.FromSeconds(20));
+    public bool RequiresStop(AircraftState state, DateTime now)
+    {
+        if (MovementStartedUtc is not DateTime movingSince || GsxEndOfPushbackObserved
+            || GsxBrakeSetRequested || GsxEngineStartConfirmationPending) return false;
+        bool straight = !UseGsx || StraightGsxRoute;
+        if (Lane is { } lane && state.LatitudeDegrees is double lat && state.LongitudeDegrees is double lon)
+        {
+            var position = Facilities.Project(lat, lon);
+            // Allow a turning tug to finish aligning on the lane. Intervene only
+            // if it continues beyond the centreline toward the opposite apron.
+            var remaining = (lane.Center - position).Dot(lane.AwayFromStand);
+            if (!straight) return remaining < -3 && (position - lane.Center).Length < 65;
+            return remaining <= 2 || DisplacementMeters(state) >= 98
+                || now - movingSince >= TimeSpan.FromSeconds(100);
+        }
+        return straight && (DisplacementMeters(state) >= 30 || now - movingSince >= TimeSpan.FromSeconds(20));
+    }
 
     public bool TugClear(AircraftState state) =>
         MovementStartedUtc.HasValue && !state.NativePushbackAttached && !state.NativePushbackWaiting
@@ -117,7 +146,8 @@ internal sealed class A320PushbackSession
         EngineStartCompletedUtc is DateTime enginesReady
             ? now - enginesReady >= TimeSpan.FromSeconds(90)
             : now - StartedUtc >= TimeSpan.FromMinutes(6)
-                || !MovementStartedUtc.HasValue && now - StartedUtc >= TimeSpan.FromSeconds(UseGsx ? 180 : 45);
+                || !MovementStartedUtc.HasValue && now - StartedUtc >= TimeSpan.FromSeconds(UseGsx ? 180 : 45)
+                    && (!RouteSelectedUtc.HasValue || now - RouteSelectedUtc.Value >= TimeSpan.FromMinutes(1));
 
     public bool CanStartEngines(AircraftState state, bool stopped) =>
         MovementStartedUtc.HasValue && (!EngineStartDeferred
@@ -130,6 +160,15 @@ internal sealed class A320PushbackSession
             ? GsxBrakeReleaseRequested && !GsxBrakeSetRequested && !gsxMenuPending
                 && (state.GsxBypassPin || state.GsxPushbackFrozen || state.GsxDepartureState == 5)
             : state.NativePushbackAttached);
+
+    public void ObserveGsxBrakeInstruction(bool set)
+    {
+        GsxBrakeSetRequested = set;
+        GsxBrakeReleaseRequested = !set;
+    }
+
+    public bool ShouldSetGsxBrake(AircraftState state, bool stationary) =>
+        UseGsx && GsxBrakeSetRequested && (stationary || !MovementStartedUtc.HasValue && HasFrozenGsxTug(state));
 
     public bool TryScheduleBrakeCommand(bool set, bool brakeIsSet, DateTime now, out bool expired)
     {

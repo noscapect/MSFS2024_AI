@@ -8,12 +8,21 @@ namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 
 internal sealed partial class A320TabletLoading
 {
+    internal static int EffectiveCruiseAltitude(int planned, int cleared) => Math.Max(planned, cleared);
+
     internal sealed record TakeoffAuthority(string Identity, string Runway, int InitialAltitude);
+    internal sealed record AltitudeClearance(int Feet, bool Descent = false);
+    internal sealed record ArrivalClearance(string? Runway = null, int? Heading = null, bool Land = false);
 
     internal static string? ReadTakeoffRunway(string message)
     {
         if (!Regex.IsMatch(message, @"\bcleared\s+(?:for\s+)?take\s?off\b", RegexOptions.IgnoreCase)
             || Regex.IsMatch(message, @"\b(?:cancel|hold short|line up and wait)\b", RegexOptions.IgnoreCase)) return null;
+        return ReadRunway(message);
+    }
+
+    private static string? ReadRunway(string message)
+    {
         var runway = Regex.Match(message, @"\brunway\s+([0-9]{1,2})\s*(left|right|center|centre|[LRC](?=\b))?\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!runway.Success || !int.TryParse(runway.Groups[1].Value, out var number) || number is < 1 or > 36) return null;
@@ -21,9 +30,58 @@ internal sealed partial class A320TabletLoading
             + runway.Groups[2].Value.ToUpperInvariant().Substring(0, Math.Min(1, runway.Groups[2].Length));
     }
 
-    internal static int? ReadClimbAltitude(string message)
+    internal static int? ReadClimbAltitude(string message) =>
+        ReadAltitude(message, @"(?:climb(?:\s+and\s+maintain|\s+to)?|maintain)");
+
+    internal static int? ReadDescentAltitude(string message) =>
+        IsExpectedDescent(message) ? null
+            : ReadAltitude(message, @"descend(?:\s+and\s+maintain|\s+to)");
+
+    internal static int? ReadArrivalAltitude(string message, int currentClearance)
     {
-        var match = Regex.Match(message, @"\b(?:climb(?:\s+and\s+maintain|\s+to)?|maintain)\s+(?:(?:flight level|FL)\s*([0-9]{2,3})\b|([0-9,]+)\s*(?:ft\b|feet\b))",
+        var descent = ReadDescentAltitude(message);
+        if (descent.HasValue) return descent;
+        if (!IsApproachClearance(message)) return null;
+        var maintain = ReadAltitude(message, "maintain");
+        return maintain < currentClearance ? maintain : null;
+    }
+
+    private static bool IsExpectedDescent(string message) =>
+        Regex.IsMatch(message, @"\bexpect\b[^.!?]*\bdescend\b", RegexOptions.IgnoreCase);
+
+    internal static bool ClearsSchipholVor(string message) =>
+        !Regex.IsMatch(message, @"\b(?:expect|unable|cancel(?:led)?|after|negative|do not)\b", RegexOptions.IgnoreCase)
+        && Regex.IsMatch(message, @"\b(?:(?:proceed|fly|cleared)\s+(?:direct(?:\s+to)?|to)|cleared(?:\s+[^.!?]*?\bapproach)?\s+via|direct\s+to)\s+(?:the\s+)?(?:SPL|Schiphol\s+VOR)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool IsApproachClearance(string message) => Regex.IsMatch(message,
+        @"\bcleared\b[^.!?]*\bapproach\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static ArrivalClearance? ReadArrivalClearance(string message, bool arrivalStarted)
+    {
+        if (Regex.IsMatch(message, @"\b(?:expect|cancel(?:led)?|unable|go around)\b", RegexOptions.IgnoreCase)) return null;
+        var runway = ReadRunway(message);
+        if (runway != null && Regex.IsMatch(message, @"\bcleared\s+to\s+land\b", RegexOptions.IgnoreCase))
+            return new ArrivalClearance(runway, Land: true);
+        if (runway != null && IsApproachClearance(message) && Regex.IsMatch(message, @"\bILS\b", RegexOptions.IgnoreCase))
+            return new ArrivalClearance(runway);
+        if (!arrivalStarted) return null;
+        var heading = Regex.Match(message, @"\b(?:turn\s+(?:left|right)(?:\s+to)?(?:\s+heading)?|(?:fly|maintain)\s+heading)\s+(\d{1,3})\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return heading.Success && int.TryParse(heading.Groups[1].Value, out var degrees) && degrees is >= 0 and <= 360
+            ? new ArrivalClearance(Heading: degrees % 360) : null;
+    }
+
+    internal static int? ReadArrivalQnh(string message)
+    {
+        var qnh = Regex.Match(message, @"\bQNH\s+(\d{3,4})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return qnh.Success && int.TryParse(qnh.Groups[1].Value, out var pressure) && pressure is >= 850 and <= 1100
+            ? pressure : null;
+    }
+
+    private static int? ReadAltitude(string message, string instruction)
+    {
+        var match = Regex.Match(message, @"\b" + instruction + @"\s+(?:(?:flight level|FL)\s*([0-9]{2,3})\b|([0-9,]+)\s*(?:ft\b|feet\b))",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!match.Success) return null;
         var level = match.Groups[1].Success;
@@ -76,16 +134,19 @@ internal sealed partial class A320TabletLoading
         }
     }
 
-    internal async Task MonitorClimbAtcAsync(TakeoffAuthority authority, Action<int> altitudeCleared,
-        Action<string> instructionUnsupported, CancellationToken token)
+    internal async Task MonitorAirborneAtcAsync(TakeoffAuthority authority, Action<AltitudeClearance> altitudeCleared,
+        Action<string> instructionUnsupported, CancellationToken token, Action? schipholVorCleared = null,
+        Action<int>? arrivalQnhReported = null, Action<ArrivalClearance>? arrivalCleared = null, bool resume = false)
     {
         var serializer = CreateSerializer();
         DebuggerPage? page = null;
         var own = AtcCallsignPattern(authority.Identity);
         var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var latestClearance = authority.InitialAltitude;
+        var acknowledgedArrivals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? lastAction = null;
         var reconnecting = false;
+        var arrivalStarted = false;
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -102,25 +163,79 @@ internal sealed partial class A320TabletLoading
                 }
                 var messages = snapshot.history.Where(item => !item.outgoing && own.IsMatch(item.text))
                     .Select(item => item.text).ToArray();
+                // MSFS virtualizes the transcript and may leave only its own
+                // radio readback visible after an approach or landing exchange.
+                foreach (var readback in snapshot.history.Where(item => item.outgoing && own.IsMatch(item.text)))
+                    if (ReadArrivalClearance(readback.text, arrivalStarted: false) is { } acknowledged
+                        && acknowledgedArrivals.Add(readback.text))
+                    {
+                        arrivalStarted = true;
+                        arrivalCleared?.Invoke(acknowledged);
+                        AppLog.Write($"Full Flight verified built-in ATC arrival readback: {readback.text}");
+                    }
                 var lastTakeoff = Array.FindLastIndex(messages, line => ReadTakeoffRunway(line) == authority.Runway);
                 if (lastTakeoff >= 0) previous.UnionWith(messages.Take(lastTakeoff + 1));
+                if (resume)
+                {
+                    foreach (var line in messages.Skip(lastTakeoff + 1))
+                    {
+                        arrivalStarted |= ReadDescentAltitude(line).HasValue || IsApproachClearance(line);
+                        if (arrivalStarted && lastTakeoff >= 0 && ClearsSchipholVor(line)) schipholVorCleared?.Invoke();
+                        if (arrivalStarted && ReadArrivalQnh(line) is int qnh) arrivalQnhReported?.Invoke(qnh);
+                        if (ReadArrivalClearance(line, arrivalStarted) is { } arrival) arrivalCleared?.Invoke(arrival);
+                    }
+                    if (lastTakeoff >= 0)
+                    {
+                        foreach (var line in messages.Skip(lastTakeoff + 1).Reverse())
+                        {
+                            if (ParseInitialIfrAltitude(line).HasValue || IsExpectedDescent(line)) continue;
+                            var descent = ReadArrivalAltitude(line, latestClearance);
+                            var altitude = descent ?? ReadClimbAltitude(line);
+                            if (!altitude.HasValue) continue;
+                            latestClearance = altitude.Value;
+                            altitudeCleared(new AltitudeClearance(latestClearance, Descent: descent.HasValue));
+                            break;
+                        }
+                    }
+                    previous.UnionWith(messages);
+                    resume = false;
+                }
                 foreach (var line in messages.Skip(lastTakeoff + 1).Where(line => previous.Add(line)))
                 {
                     if (ParseInitialIfrAltitude(line).HasValue) continue;
-                    if (Regex.IsMatch(line, @"\b(?:cancel takeoff|stop immediately|hold short|turn (?:left|right)|fly (?:runway )?heading|maintain heading|hold at|descend)\b", RegexOptions.IgnoreCase))
+                    lastAction = null;
+                    var descentAltitude = ReadArrivalAltitude(line, latestClearance);
+                    arrivalStarted |= descentAltitude.HasValue || IsApproachClearance(line);
+                    if (arrivalStarted && ClearsSchipholVor(line)) schipholVorCleared?.Invoke();
+                    if (arrivalStarted && ReadArrivalQnh(line) is int qnh) arrivalQnhReported?.Invoke(qnh);
+                    var arrival = ReadArrivalClearance(line, arrivalStarted);
+                    if (arrival != null) arrivalCleared?.Invoke(arrival);
+                    if (arrival?.Heading == null && Regex.IsMatch(line, @"\b(?:cancel takeoff|stop immediately|hold short|turn (?:left|right)|fly (?:runway )?heading|maintain heading|hold at|go around)\b", RegexOptions.IgnoreCase))
                     {
                         instructionUnsupported(line);
                         return;
                     }
-                    if (ReadClimbAltitude(line) is int cleared && cleared > latestClearance)
+                    if (descentAltitude is int descent)
+                    {
+                        latestClearance = descent;
+                        altitudeCleared(new AltitudeClearance(descent, Descent: true));
+                    }
+                    else if (!IsExpectedDescent(line) && Regex.IsMatch(line, @"\bdescend\b", RegexOptions.IgnoreCase))
+                    {
+                        instructionUnsupported(line);
+                        return;
+                    }
+                    else if (ReadClimbAltitude(line) is int cleared && cleared > latestClearance)
                     {
                         latestClearance = cleared;
-                        altitudeCleared(cleared);
+                        altitudeCleared(new AltitudeClearance(cleared));
                     }
                 }
-                var option = FindRadioChoice(snapshot, @"^Acknowledge (?:Climb|Altitude|Altitude Change|Instruction|IFR Instruction|Handoff|Frequency Change)(?: Clearance)?$")
+                var option = FindRadioChoice(snapshot, @"^Acknowledge (?:Climb|Descent|Altitude|Altitude Change|Instruction|IFR Instruction|Handoff|Frequency Change|Approach|Landing|Heading|Vector|Direct To)(?: Clearance)?$")
                     ?? FindRadioChoice(snapshot, @"^Contact\s+(?:.+?\s+)?(?:Departure|Center|Centre|Approach)(?:\s+on\s+\d+\.\d+)?$")
                     ?? FindRadioChoice(snapshot, @"^Tune\s+(?:.+?\s+)?(?:Departure|Center|Centre|Approach)\s+on\s+\d+\.\d+$");
+                if (option == null && arrivalStarted)
+                    option = FindRadioChoice(snapshot, @"^(?:(?:Tune|Contact)\s+(?:.+?\s+)?Tower(?:\s+on\s+\d+\.\d+)?|Request (?:Full Stop )?Landing(?: Clearance)?)$");
                 if (option == null) lastAction = null;
                 else if (option != lastAction && await SendRadioChoiceAsync(page, option, timeout.Token).ConfigureAwait(false)) lastAction = option;
             }
@@ -156,15 +271,17 @@ internal sealed partial class A320TabletLoading
         return acknowledged ? assignedRunway : null;
     }
 
-    private async Task<string> ReadTaxiControllerIdentityAsync(CancellationToken token)
+    internal async Task<string> ReadTaxiControllerIdentityAsync(CancellationToken token, bool airborne = false)
     {
         var serializer = CreateSerializer();
         var expected = serializer.Serialize(new { airports = _airports });
         using var cockpit = await ConnectAsync(serializer, token).ConfigureAwait(false);
         var result = await EvaluateTabletAsync(cockpit, serializer, 1,
-            BuildTabletExpression(expected, "taxi-identity", AtcCockpitControls), token).ConfigureAwait(false);
+            BuildTabletExpression(expected, airborne ? "airborne-identity" : "taxi-identity", AtcCockpitControls), token)
+            .ConfigureAwait(false);
         if (result == "blocked")
-            throw new InvalidOperationException("ATC identity requires the matching flight, both engines running, IFR clearance and a stationary aircraft with the parking brake set.");
+            throw new InvalidOperationException(airborne ? "Airborne ATC identity requires the matching flight, AP1 and IFR clearance."
+                : "ATC identity requires the matching flight, both engines running, IFR clearance and a stationary aircraft with the parking brake set.");
         return !string.IsNullOrWhiteSpace(result) ? result!
             : throw new InvalidOperationException("MSFS did not provide an ATC callsign.");
     }

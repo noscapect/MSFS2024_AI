@@ -41,7 +41,7 @@ internal sealed partial class CopilotService
         var taxiFuelKg = A320NativeSimBrief.PlannedKilograms(plan.TaxiFuel, plan.Units) ?? 0;
         // GSX can reset the boarding status once the tug takes over. The boarded total remains available.
         if (tablet == null || !tablet.IsLoaded(state, taxiFuelKg) || !A320NativeSimBrief.MatchesTabletAirports(state, plan)
-            || !A320NativeSimBrief.ReceiptMatches(plan) || state.GsxBoardedTotal != plan.PassengerCount)
+            || !A320NativeSimBrief.ReceiptMatches(plan) || (!QuickDepartActive && state.GsxBoardedTotal != plan.PassengerCount))
         {
             StopFullFlight("Could not verify the SimBrief load and passenger count for the attached GSX tug.");
             return;
@@ -82,7 +82,8 @@ internal sealed partial class CopilotService
                 Status = atEnd ? "Resuming after GSX pushback with the parking brake set."
                     : "Resuming the attached GSX tug. Engine start held until pushback is complete."
             };
-            _gsx.SetBoardingCompletedThisFlight(true);
+            if (!atEnd) RequestPushbackLayout(_fullFlightPushback);
+            if (!QuickDepartActive) _gsx.SetBoardingCompletedThisFlight(true);
             _gsx.SetDepartureRequestedThisFlight(true);
             ObserveFullFlightGsxPushbackStatus(_gsxFileReader?.ReadTooltip() ?? Array.Empty<string>());
             _gsx.OpenMenu();
@@ -129,6 +130,13 @@ internal sealed partial class CopilotService
         return state.NativePushbackAvailable ? null : "MSFS pushback is unavailable at this stand.";
     }
 
+    private void RequestPushbackLayout(A320PushbackSession push)
+    {
+        if (Connection is not { } connection || _fullFlight.Plan is not { } plan) return;
+        try { push.Facilities.Request(connection, plan.OriginIcao); }
+        catch (COMException ex) { AppLog.Write($"Pushback layout unavailable: {ex.Message}"); }
+    }
+
     private void ContinueFullFlightIntoPushback(AircraftState state)
     {
         var now = DateTime.UtcNow;
@@ -139,6 +147,7 @@ internal sealed partial class CopilotService
             SaveProcedureSession();
         var push = new A320PushbackSession(UseGsxForFullFlightPushback(state), state, now);
         _fullFlightPushback = push;
+        RequestPushbackLayout(push);
         ClearFullFlightDeparturePreparation();
         try
         {
@@ -198,6 +207,8 @@ internal sealed partial class CopilotService
             push.EngineStartCompletedUtc ??= now;
         if (push.TimedOut(now))
         {
+            if (push.UseGsx)
+                AppLog.Write($"Full Flight GSX timeout: state {state.GsxDepartureState}, tug frozen {state.GsxPushbackFrozen}, pin {state.GsxBypassPin}, route selected {push.RouteSelected}, brake set {state.ParkingBrakeSet}, brake-release request {push.GsxBrakeReleaseRequested}, moved {push.DisplacementMeters(state):F1} m, menu {_gsx.Snapshot.CurrentMenu.Title}.");
             EndFullFlightPushback(engineStartComplete ? "GSX or MSFS did not verify tug clearance. Control returned."
                 : "Pushback or engine start did not progress. Control returned.", abort: true);
             return;
@@ -205,6 +216,7 @@ internal sealed partial class CopilotService
         try
         {
             if (push.UseGsx && TryFallbackFromIdleGsx(push, state, now)) return;
+            push.PlanLane(_fullFlight.Plan?.OriginRunway ?? "");
             var stationary = push.IsStopped(state, now);
             if (push.UseGsx)
                 AdvanceFullFlightGsxTug(push, state, now, stationary);
@@ -259,6 +271,7 @@ internal sealed partial class CopilotService
         _gsx.SetDepartureRequestedThisFlight(false);
         ReleaseGsxRemoteControl();
         _fullFlightPushback = new A320PushbackSession(useGsx: false, state, now);
+        RequestPushbackLayout(_fullFlightPushback);
         SendFullFlightPushbackEvent(CopilotEvent.ToggleNativePushback);
         AppendDashboardLog("GSX did not accept the departure request. Full Flight requested MSFS pushback.");
         return true;
@@ -295,7 +308,17 @@ internal sealed partial class CopilotService
             EndFullFlightPushback("GSX stopped responding during departure. Control returned.", abort: true);
             return;
         }
-        if (push.ShouldReleaseBrake(state, IsGsxPushbackDirectionResponsePending())
+        var gsx = _gsx.Snapshot;
+        var responsePending = (gsx.MenuOpen && !GsxPromptPolicy.IsRootServicesMenu(gsx.CurrentMenu))
+            || gsx.PendingChoice || gsx.AwaitingChoiceAcknowledgement;
+        if (push.ShouldSetGsxBrake(state, stationary))
+        {
+            if (!SetFullFlightPushbackBrake(push, state, true, now)) return;
+            if (!push.MovementStartedUtc.HasValue)
+                push.Status = state.ParkingBrakeSet ? "Parking brake set. Waiting for GSX to resume pushback."
+                    : "GSX requested that the parking brake be set.";
+        }
+        if (push.ShouldReleaseBrake(state, responsePending)
             && !SetFullFlightPushbackBrake(push, state, false, now))
             return;
         if (push.MovementStartedUtc.HasValue && stationary
@@ -312,7 +335,7 @@ internal sealed partial class CopilotService
             push.GsxEngineStartMenuRefreshed = true;
             if (!TryAutoConfirmGsxGoodEngineStart()) _gsx.OpenMenu();
         }
-        if (push.RequiresStop(state, now) && !push.StopRequested
+        if (push.RequiresStop(state, now) && !push.StopRequested && !responsePending
             && now - push.StopRequestedUtc >= TimeSpan.FromSeconds(4))
         {
             push.StopRequestedUtc = now;
@@ -330,10 +353,10 @@ internal sealed partial class CopilotService
             push.Status = "GSX requires engine start after pushback and parking brake set.";
             AppendDashboardLog(push.Status);
         }
-        if (!push.MovementStartedUtc.HasValue && notifications.Any(GsxPromptPolicy.RequestsParkingBrakeRelease))
-            push.GsxBrakeReleaseRequested = true;
-        if (push.MovementStartedUtc.HasValue && notifications.Any(GsxPromptPolicy.RequestsParkingBrakeSet))
-            push.GsxBrakeSetRequested = true;
+        if (notifications.Any(GsxPromptPolicy.RequestsParkingBrakeSet))
+            push.ObserveGsxBrakeInstruction(set: true);
+        else if (!push.MovementStartedUtc.HasValue && notifications.Any(GsxPromptPolicy.RequestsParkingBrakeRelease))
+            push.ObserveGsxBrakeInstruction(set: false);
         if (push.MovementStartedUtc.HasValue && GsxPromptPolicy.RequiresGoodEngineStartMenu(notifications))
             push.GsxEngineStartConfirmationPending = true;
         if (push.GsxEndOfPushbackObserved && notifications.Any(GsxPromptPolicy.ConfirmsGroundCrewClear))
@@ -347,10 +370,13 @@ internal sealed partial class CopilotService
         if (!gsx.MenuOpen || !gsx.OwnsRemoteControl || gsx.PendingChoice || gsx.AwaitingChoiceAcknowledgement)
             return false;
         var menu = gsx.CurrentMenu;
+        ObserveFullFlightGsxPushbackStatus(new[] { menu.Title });
         if (push.GsxEngineStartConfirmationPending && GsxPromptPolicy.IsWaitingForEngineStart(menu))
             return true;
         var choice = GsxPromptPolicy.FindAttachPushbackTugConfirmation(menu)
             ?? GsxPromptPolicy.FindFullFlightDepartureHandler(menu);
+        if (choice == null && !push.StopRequested)
+            choice = GsxPromptPolicy.FindKeepPushbackAction(menu);
         if (choice == null && !push.BrakeReleaseIssued && state.ParkingBrakeSet)
             choice = GsxPromptPolicy.FindFullFlightDeicingReply(menu);
         if (choice == null && state.ParkingBrakeSet && !push.MovementStartedUtc.HasValue
@@ -362,7 +388,8 @@ internal sealed partial class CopilotService
             choice = GsxPromptPolicy.FindPushbackDirectionAction(menu);
             if (choice.HasValue) push.DirectionMenuRequested = true;
         }
-        if (choice == null && push.StraightGsxRoute && push.StopRequestedUtc != default)
+        if (choice == null && !push.StopRequested && push.StopRequestedUtc != default
+            && push.RequiresStop(state, DateTime.UtcNow) && !GsxPromptPolicy.IsWaitingForEngineStart(menu))
         {
             choice = GsxPromptPolicy.FindFullFlightStopPushback(menu);
             if (choice.HasValue) push.StopRequested = true;
@@ -374,10 +401,18 @@ internal sealed partial class CopilotService
                 && DateTime.UtcNow - _sayIntentionsRuntime.PushbackTargetCapturedUtc <= TimeSpan.FromMinutes(30))
                 choice = GsxPushbackDirectionCoordinator.FindChoice(menu, state.MagneticHeadingDegrees, heading);
             else
-                choice = GsxPromptPolicy.FindFullFlightPushbackRoute(menu);
+            {
+                push.PlanLane(_fullFlight.Plan?.OriginRunway ?? "");
+                if (push.Lane is { } lane)
+                {
+                    choice = GsxPushbackDirectionCoordinator.FindChoice(menu, push.StandHeading, lane.Heading);
+                    AppLog.Write($"Full Flight pushback: stand {push.StandHeading:F0} true, taxiway toward {_fullFlight.Plan?.OriginRunway} {lane.Heading:F0} true, GSX match {choice.HasValue}.");
+                }
+                choice ??= GsxPromptPolicy.FindFullFlightPushbackRoute(menu);
+            }
             if (choice.HasValue)
             {
-                push.RouteSelected = true;
+                push.RouteSelectedUtc = DateTime.UtcNow;
                 push.StraightGsxRoute = GsxPromptPolicy.IsStraightPushback(menu.Choices[choice.Value]);
             }
         }

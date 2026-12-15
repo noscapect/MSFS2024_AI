@@ -6,7 +6,8 @@ namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 
 internal sealed partial class A320TabletLoading
 {
-    internal sealed record ArrivalIls(int FrequencyHz, double Course, int? ThresholdFeet, int? InterceptFeet);
+    internal sealed record ArrivalIls(int FrequencyHz, double Course, int? ThresholdFeet, int? InterceptFeet,
+        double? Latitude = null, double? Longitude = null, double? TrueCourse = null, double ThresholdOffsetNm = 0);
 
     internal static int NormalizeIlsHz(int frequency) => (int)Math.Round(frequency / 50000.0) * 50000;
 
@@ -68,15 +69,19 @@ internal sealed partial class A320TabletLoading
             expression, timeout.Token), "arrival-ils", "ready:", "No ILS facility was available for the assigned runway.",
             timeout.Token, acceptPrefix: true).ConfigureAwait(false);
         var fields = response.Split(':');
-        if (fields.Length != 5 || !int.TryParse(fields[1], out var frequency) || frequency is < 108099500 or > 111950500
+        if (fields.Length != 9 || !int.TryParse(fields[1], out var frequency) || frequency is < 108099500 or > 111950500
             || !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var course)
             || course is < 0 or >= 360 || double.IsNaN(course))
             throw new InvalidOperationException("The runway ILS frequency or course is invalid.");
         var channel = NormalizeIlsHz(frequency);
         if (Math.Abs(channel - frequency) > 500) throw new InvalidOperationException("Invalid ILS channel.");
+        double? Coordinate(int i, double limit) =>
+            double.TryParse(fields[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            && Math.Abs(value) <= limit ? value : null;
         return new ArrivalIls(channel, course,
             int.TryParse(fields[3], out var elevation) && elevation is >= -1500 and <= 15000 ? elevation : null,
-            int.TryParse(fields[4], out var intercept) && intercept is >= 1000 and <= 20000 ? intercept : null);
+            int.TryParse(fields[4], out var intercept) && intercept is >= 1000 and <= 20000 ? intercept : null,
+            Coordinate(5, 90), Coordinate(6, 180), Coordinate(7, 360), Coordinate(8, 2) ?? 0);
     }
 
     private const string ArrivalFacilityControls = """
@@ -121,7 +126,10 @@ internal sealed partial class A320TabletLoading
             }
             return ["ready", Math.round(ils.freqMHz * 1000000), ils.localizerCourse,
                 Number.isFinite(threshold) ? Math.round(threshold / 0.3048) : "",
-                fixes.length ? Math.max(...fixes) : ""].join(":");
+                fixes.length ? Math.max(...fixes) : "", runway.latitude, runway.longitude,
+                (runway.direction + (primary === expected.runway ? 0 : 180)) % 360,
+                (runway.length / 2 - ((primary === expected.runway ? runway.primaryThresholdLength
+                    : runway.secondaryThresholdLength) || 0)) / 1852].join(":");
         }
         return "unavailable";
         """;

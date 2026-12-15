@@ -89,6 +89,44 @@ internal static class A320NativeSimBrief
         }
     }
 
+    internal static IReadOnlyList<ImportedFlightPlanFix> ArrivalFixes(ImportedFlightPlan plan, string? folder = null)
+    {
+        if (plan.Navlog.Any(f => f.Stage == "DSC" && f.Latitude.HasValue && f.Longitude.HasValue))
+            return plan.Navlog;
+        if (plan.GeneratedUtc == null) return plan.Navlog;
+        try
+        {
+            using var stream = File.Open(Path.Combine(folder ?? WorkFolder, "simbrief.xml"), FileMode.Open,
+                FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 8 * 1024 * 1024
+            });
+            var doc = new XmlDocument { XmlResolver = null };
+            doc.Load(reader);
+            var ofp = doc.DocumentElement;
+            if (ofp?.Name != "OFP" || !EqualsCode(ofp, "origin/icao_code", plan.OriginIcao)
+                || !EqualsCode(ofp, "destination/icao_code", plan.DestinationIcao)
+                || !EqualsCode(ofp, "aircraft/icaocode", "A20N")
+                || Text(ofp, "params/time_generated") != new DateTimeOffset(plan.GeneratedUtc.Value.ToUniversalTime())
+                    .ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)) return plan.Navlog;
+            var fixes = new List<ImportedFlightPlanFix>();
+            foreach (XmlElement fix in ofp.SelectNodes("navlog/fix")!)
+            {
+                if (!double.TryParse(Text(fix, "pos_lat"), NumberStyles.Float, CultureInfo.InvariantCulture, out var lat)
+                    || !double.TryParse(Text(fix, "pos_long"), NumberStyles.Float, CultureInfo.InvariantCulture, out var lon)
+                    || !int.TryParse(Text(fix, "altitude_feet"), out var altitude)) continue;
+                fixes.Add(new ImportedFlightPlanFix { Identifier = Text(fix, "ident"), Stage = Text(fix, "stage"),
+                    Latitude = lat, Longitude = lon, AltitudeFeet = altitude });
+            }
+            return fixes;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return plan.Navlog;
+        }
+    }
+
     public static double? PlannedKilograms(double? value, string units) =>
         units.ToLowerInvariant() switch
         {

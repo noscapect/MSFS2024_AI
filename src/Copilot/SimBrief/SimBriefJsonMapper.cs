@@ -43,6 +43,9 @@ internal static class SimBriefJsonMapper
             OriginLatitudeDegrees = Number(root, "origin", "pos_lat"),
             OriginLongitudeDegrees = Number(root, "origin", "pos_long"),
             DestinationIcao = Text(root, "destination", "icao_code").ToUpperInvariant(),
+            DestinationLatitudeDegrees = Number(root, "destination", "pos_lat"),
+            DestinationLongitudeDegrees = Number(root, "destination", "pos_long"),
+            DestinationElevationFeet = Integer(root, "destination", "elevation"),
             AlternateIcao = Text(root, "alternate", "icao_code").ToUpperInvariant(),
             OriginRunway = Text(root, "origin", "plan_rwy").ToUpperInvariant(),
             DestinationRunway = Text(root, "destination", "plan_rwy").ToUpperInvariant(),
@@ -100,7 +103,7 @@ internal static class SimBriefJsonMapper
     private static List<ImportedFlightPlanFix> Navlog(
         IDictionary<string, object> root)
     {
-        var fixes = Value(root, new[] { "navlog", "fix" });
+        var fixes = Value(root, new[] { "navlog", "fix" }) ?? Value(root, new[] { "navlog" });
         if (fixes is not IEnumerable items || fixes is string)
         {
             return new List<ImportedFlightPlanFix>();

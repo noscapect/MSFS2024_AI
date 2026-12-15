@@ -12,6 +12,9 @@ public sealed class ImportedFlightPlan
     public double? OriginLatitudeDegrees { get; set; }
     public double? OriginLongitudeDegrees { get; set; }
     public string DestinationIcao { get; set; } = "";
+    public double? DestinationLatitudeDegrees { get; set; }
+    public double? DestinationLongitudeDegrees { get; set; }
+    public int? DestinationElevationFeet { get; set; }
     public string AlternateIcao { get; set; } = "";
     public string OriginRunway { get; set; } = "";
     public string DestinationRunway { get; set; } = "";

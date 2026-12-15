@@ -293,11 +293,16 @@ For an ILS arrival the controller reads runway elevation, final approach fix
 altitude, frequency and front course from simulator facilities. It rounds
 frequency to the channel and checks NAV1 through NAV4. Frequency and signal
 must match on the same receiver, allowing independent VOR autotuning.
-After a matching ILS clearance without an explicit altitude restriction,
-Full Flight can select the published fix altitude when course and remaining
-distance permit a level intercept. It estimates the path using three degrees
-and reserves half a nautical mile for leveling off. A later ATC altitude takes
-priority. Missing fix data disables this automatic descent. It uses the
+Full Flight compares ATC targets with SimBrief descent fixes and a distance
+profile based on groundspeed and destination elevation. If the imported
+navlog lacks descent coordinates, it can read the aircraft XML for the same
+A20N release, origin and destination. Lower ATC targets remain useful during
+descent. Explicit approach altitude restrictions override the profile.
+On inbound final, runway coordinates and true course let Copilot reject
+diverging headings and aim for the localizer before the estimated three-degree
+glideslope intercept. The published fix altitude takes priority over late
+unrestricted altitude changes once selected. Without a fix altitude, the
+profile cannot select that final intercept. It uses the
 normal A320 landing checklist for lights, flaps, gear, spoilers and
 autobrake. Autoland requires localizer and glideslope capture, both
 autopilots, landing configuration and Tower clearance. Full Flight verifies

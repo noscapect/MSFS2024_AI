@@ -68,7 +68,10 @@ works reliably on this one.
 The preview includes pushback, engine start, departure taxi, takeoff,
 managed climb and cruise supervision. The iniBuilds A320neo V2 ILS landing
 preview adds descent preparation, approach configuration, dual-autopilot
-autoland and a stop on the runway using built-in ATC. The landing sequence
+autoland and a stop on the runway using built-in ATC. When simulator ATC
+leaves the aircraft too high or directs it away from final, Full Flight can
+use the SimBrief descent plan and planned ILS runway to guide the intercept.
+It still requires matching landing clearance. The landing sequence
 still needs an end-to-end simulator test. Arrival taxi and parking are future
 work. Generate a
 current **A20N** SimBrief plan with both runways and

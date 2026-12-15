@@ -17,6 +17,12 @@ internal sealed partial class CopilotService
     private sealed class FullFlightAirborne(ImportedFlightPlan plan, A320TaxiThrottle throttle, A320TaxiFacilities facilities)
     {
         public readonly ImportedFlightPlan Plan = plan;
+        public readonly A320ArrivalProfile Profile = new(plan);
+        public bool UsingFinalHeading, DragOwned, DragRetracting, ReportedConflict, ReachedCruise;
+        public DateTime NextDragCommand, VectorDivergingSince;
+        public double VectorStartDistance;
+        public string AltitudeSource(int target) => target == InterceptAltitude ? "ILS intercept"
+            : target == Volatile.Read(ref ClearedAltitude)?.Feet ? "ATC-cleared" : "planned descent";
         public readonly A320TaxiThrottle Throttle = throttle;
         public readonly A320TaxiFacilities Facilities = facilities;
         public readonly CancellationTokenSource Cancellation = new();
@@ -51,7 +57,6 @@ internal sealed partial class CopilotService
         public DateTime? LineupPowerSince, ApLostSince, CruiseStableSince;
         public A320TabletLoading.AltitudeClearance? ClearedAltitude;
         public int AppliedAltitude, PendingAltitude;
-        public A320TabletLoading.AltitudeClearance? ApproachBase;
         public int InterceptAltitude;
         public DateTime NextDescentCheck;
         public bool DescentStarted;
@@ -362,6 +367,18 @@ internal sealed partial class CopilotService
                 state.ApproachDistanceToTouchdownNm, data.VerticalSpeed,
                 clearance?.Descent == true, Volatile.Read(ref flight.ApproachClearance) != null)
                 || IsResumedArrival(flight, state);
+            flight.ReachedCruise |= flight.Stage == DepartureStage.Cruise ||
+                flight.Stage == DepartureStage.Managed && data.FlapsClean && data.VerticalSpeed <= 250
+                    && flight.Plan.CruiseAltitudeFeet is int planned
+                    && data.Altitude >= Math.Min(planned, flight.AppliedAltitude > 0 ? flight.AppliedAltitude : planned) - 500
+                    && (data.Altitude >= planned - 500 || flight.ResumedInFlight || flight.CruiseStableSince.HasValue);
+            var established = flight.ReachedCruise && data.VerticalSpeed <= 250;
+            if (flight.Profile.Update(data, flight.ArrivalIls, state.ApproachDistanceToTouchdownNm,
+                established, flight.DescentStarted) && !flight.DescentStarted)
+            {
+                flight.DescentStarted = true;
+                AppendDashboardLog($"Full Flight planned descent at {flight.Profile.Distance:F1} NM. SimBrief TOD {flight.Profile.TopOfDescent:F1} NM, ATC {clearance?.Feet} ft, profile {flight.Profile.Target} ft.");
+            }
             if (flight.DescentStarted && flight.Stage == DepartureStage.Cruise)
                 SetDepartureStage(flight, DepartureStage.Managed, "Following the arrival.", now);
             VerifyFullFlightBarometers(flight, state, now);
@@ -764,6 +781,7 @@ internal sealed partial class CopilotService
         {
             if (Connection != null && ReferenceEquals(_airborneRegistration, Connection))
             {
+                if (flight.DragOwned) SendA320FlightCommand("0 (>K:SPOILERS_SET)");
                 if (flight.ControlsOwned)
                 {
                     SendFlightAxis(CopilotEvent.FullFlightElevator, 0);

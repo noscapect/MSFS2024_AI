@@ -31,6 +31,16 @@ internal static class A320NativeSimBrief
         && !string.IsNullOrWhiteSpace(plan.OriginIcao)
         && !string.IsNullOrWhiteSpace(plan.DestinationIcao);
 
+    internal static bool ShouldRefreshTablet(AircraftState state, ImportedFlightPlan plan,
+        bool initRequested, TimeSpan sinceRequest)
+    {
+        if (MatchesTabletAirports(state, plan)) return true;
+        if (!initRequested) return false;
+        // Allow the native INIT request to finish first. A previous flight's
+        // airport pair can survive a simulator reset even with no FMGS error.
+        return state.A320SimBriefError != 0 || sinceRequest >= TimeSpan.FromSeconds(12);
+    }
+
     public static bool TabletHasAirportData(AircraftState state) =>
         state.A320TabletOriginFirst != 0 || state.A320TabletOriginSecond != 0
         || state.A320TabletDestinationFirst != 0 || state.A320TabletDestinationSecond != 0;

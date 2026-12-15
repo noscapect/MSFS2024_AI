@@ -320,7 +320,11 @@ internal sealed partial class A320TabletLoading
             const onGround = sim("SIM ON GROUND", "bool");
             const climbAltitude = action.startsWith("climb-fcu-altitude-") || action === "airborne-identity"
                 || action === "arrival-ils" || action.startsWith("arrival-radio-");
-            if (!tablet || airports.some((name, i) => sim("L:" + name, "number") !== expected.airports[i]))
+            if (!tablet) return "blocked";
+            const airportsMatch = airports.every((name, i) => sim("L:" + name, "number") === expected.airports[i]);
+            // Only the parked OFP download may replace another route. Verification
+            // can poll while the EFB updates its four airport variables.
+            if (!airportsMatch && action !== "ofp-open" && action !== "ofp-request" && action !== "ofp-verify")
                 return "blocked";
             if (climbAltitude) {
                 if (onGround || sim("L:INI_AP1_ON", "number") !== 1 || !sim("ATC CLEARED IFR", "bool")) return "blocked";
@@ -390,6 +394,7 @@ internal sealed partial class A320TabletLoading
 
     private const string OfpControls = """
             if (action === "ofp-verify") {
+                if (!airportsMatch) return "waiting";
                 const text = control("#ofp");
                 if (!text) return "waiting";
                 const match = text.textContent.split("\n").slice(0, 12).some(line => {

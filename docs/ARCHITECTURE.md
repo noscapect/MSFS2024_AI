@@ -266,7 +266,13 @@ REQUEST keys. The live MCDU page and subsystem readbacks guard the line-select
 keys. The matching iniBuilds OFP cache, generated route file and tablet airport
 fields verify the upload. The cache includes the planned payload and block fuel.
 Full Flight uses the local MSFS SDK Coherent debugger to invoke the native
-Payload page's SimBrief and Instant loading controls. The adapter requires an
+Payload page's SimBrief and Instant loading controls. If INIT REQUEST reports
+an error or the tablet still has a missing or stale route after 12 seconds,
+Full Flight opens the parked tablet's OFP page and requests the current
+release. Failed requests retry with increasing delays up to one minute.
+Only OFP refresh can replace a mismatched airport pair. The fallback verifies
+both airports, flight number, aircraft type and release time before allowing
+payload loading. The adapter requires an
 exact A320neo tablet, a parked aircraft with engines off and a matching airport
 pair. It checks the tablet's planned payload and fuel against the current OFP
 before applying the load. Aircraft payload and fuel telemetry independently

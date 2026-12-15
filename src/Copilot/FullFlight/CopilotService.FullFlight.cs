@@ -26,6 +26,8 @@ internal sealed partial class CopilotService
     private string? _fullFlightMcduCommand;
     private DateTime _fullFlightMcduCommandUtc;
     private bool _fullFlightOfpRefreshStarted;
+    private DateTime _nextFullFlightOfpRefresh;
+    private int _fullFlightOfpAttempts;
     private bool _fullFlightNativeImportVerified;
     private A320TabletLoading? _fullFlightTabletLoad;
     private DateTime? _fullFlightTabletCommandCompletedUtc;
@@ -168,6 +170,8 @@ internal sealed partial class CopilotService
         _fullFlightRecoveringTug = recoverTug;
         _fullFlightMcduCommand = null;
         _fullFlightOfpRefreshStarted = false;
+        _nextFullFlightOfpRefresh = default;
+        _fullFlightOfpAttempts = 0;
         _fullFlightNativeImportVerified = false;
         _fullFlightTabletLoad = null;
         _fullFlightTabletCommandCompletedUtc = null;
@@ -496,6 +500,7 @@ internal sealed partial class CopilotService
     {
         var plan = _fullFlight.Plan;
         if (plan == null) return;
+        if (_fullFlightOfpRefreshStarted) return;
         var airportsMatch = A320NativeSimBrief.MatchesTabletAirports(state, plan);
         if (!_fullFlightNativeImportVerified && airportsMatch && A320NativeSimBrief.ReceiptMatches(plan))
         {
@@ -509,27 +514,26 @@ internal sealed partial class CopilotService
             return;
         }
 
-        // A populated FMGC can hide INIT REQUEST even after a new release of
-        // the same route. Verify the EFB's new release before replacing the FMGS route.
-        if (airportsMatch && _fullFlightDeparture is { } departure && A320TabletLoading.FromPlan(plan) is { } tablet)
+        const string initRequest = A320NativeSimBrief.InitRequest;
+        var requested = _fullFlightMcduCommand == initRequest;
+        if (A320NativeSimBrief.ShouldRefreshTablet(state, plan, requested, now - _fullFlightMcduCommandUtc))
         {
-            if (!_fullFlightOfpRefreshStarted)
+            if (now < _nextFullFlightOfpRefresh || _fullFlightDeparture is not { } departure) return;
+            if (A320TabletLoading.FromPlan(plan) is not { } tablet)
             {
-                _fullFlightOfpRefreshStarted = true;
-                _fullFlightMcduStatus = "Refreshing the SimBrief release on the aircraft tablet.";
-                _ = RefreshFullFlightOfpAsync(tablet, plan, departure);
+                _fullFlightMcduStatus = "SimBrief passenger, payload or fuel data is invalid for this aircraft.";
+                return;
             }
+            _fullFlightOfpRefreshStarted = true;
+            _fullFlightOfpAttempts++;
+            _fullFlightMcduStatus = $"Refreshing {plan.RouteLabel} on the aircraft tablet (attempt {_fullFlightOfpAttempts}).";
+            AppendDashboardLog($"Full Flight {_fullFlightMcduStatus} Airports match: {airportsMatch}, FMGS error: {state.A320SimBriefError}.");
+            _ = RefreshFullFlightOfpAsync(tablet, plan, departure);
             return;
         }
-
-        const string initRequest = A320NativeSimBrief.InitRequest;
-        if (_fullFlightMcduCommand == initRequest)
+        if (requested)
         {
-            _fullFlightMcduStatus = state.A320SimBriefError != 0
-                ? "iniBuilds reported a SimBrief request error. Check the SimBrief ID in the aircraft tablet."
-                : now - _fullFlightMcduCommandUtc >= TimeSpan.FromSeconds(30)
-                    ? "The aircraft did not verify the current SimBrief OFP and route. Check the aircraft tablet."
-                    : "Waiting for the aircraft's SimBrief OFP and route receipt.";
+            _fullFlightMcduStatus = "Waiting for the aircraft's SimBrief OFP and route receipt.";
             return;
         }
         if (state.A320McduLoadingSubsystem != 0)
@@ -575,7 +579,15 @@ internal sealed partial class CopilotService
         {
             if (!ReferenceEquals(_fullFlightDeparture, departure)) return;
             AppLog.Write($"Full Flight tablet OFP refresh failed: {ex}");
-            _fullFlightMcduStatus = ex is InvalidOperationException ? ex.Message : "The tablet OFP refresh timed out.";
+            var delay = Math.Min(60, 5 * Math.Min(_fullFlightOfpAttempts, 12));
+            _nextFullFlightOfpRefresh = DateTime.UtcNow.AddSeconds(delay);
+            var reason = ex is InvalidOperationException ? ex.Message : "Tablet OFP connection interrupted.";
+            _fullFlightMcduStatus = $"{reason} Retrying automatically in {delay} seconds.";
+            AppendDashboardLog(_fullFlightMcduStatus);
+        }
+        finally
+        {
+            if (ReferenceEquals(_fullFlightDeparture, departure)) _fullFlightOfpRefreshStarted = false;
         }
     }
 

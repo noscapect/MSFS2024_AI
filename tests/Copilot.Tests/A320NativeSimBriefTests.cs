@@ -9,6 +9,36 @@ namespace Copilot.Tests;
 public sealed class A320NativeSimBriefTests
 {
     [TestMethod]
+    public void StaleBrusselsTabletRecoversAfterHeathrowInitWithoutAcceptingOldRoute()
+    {
+        var plan = new ImportedFlightPlan { OriginIcao = "EGLL", DestinationIcao = "EHAM" };
+        var state = new AircraftState
+        {
+            A320TabletOriginFirst = 6966, A320TabletOriginSecond = 6682,
+            A320TabletDestinationFirst = 6972, A320TabletDestinationSecond = 6577
+        };
+        bool Refresh(bool requested, int seconds) =>
+            A320NativeSimBrief.ShouldRefreshTablet(state, plan, requested, TimeSpan.FromSeconds(seconds));
+        Assert.IsFalse(Refresh(false, 60));
+        Assert.IsFalse(Refresh(true, 11));
+        Assert.IsTrue(Refresh(true, 12));
+        Assert.IsFalse(A320NativeSimBrief.MatchesTabletAirports(state, plan));
+        state.A320SimBriefError = 1;
+        Assert.IsTrue(Refresh(true, 1));
+        state.A320SimBriefError = 0;
+        state.A320TabletOriginFirst = 6971;
+        state.A320TabletOriginSecond = 7676;
+        Assert.IsTrue(A320NativeSimBrief.MatchesTabletAirports(state, plan));
+        Assert.IsTrue(Refresh(false, 0));
+    }
+
+    [TestMethod]
+    public void EmptyTabletCanRecoverWithoutAnExplicitFmgsError()
+    {
+        var plan = new ImportedFlightPlan { OriginIcao = "EDDF", DestinationIcao = "LEMD" };
+        Assert.IsTrue(A320NativeSimBrief.ShouldRefreshTablet(new AircraftState(), plan, true, TimeSpan.FromSeconds(15)));
+    }
+    [TestMethod]
     [DataRow("KLM 1701, descend to 3300 feet, QNH 1038.", 1038)]
     [DataRow("KLM 1701, QNH 998.", 998)]
     [DataRow("KLM 1701, descend to 3300 feet.", 0)]

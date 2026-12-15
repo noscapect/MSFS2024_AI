@@ -9,6 +9,37 @@ namespace Copilot.Tests;
 public sealed class A320AirborneTests
 {
     [TestMethod]
+    public void SchipholApproachUsesPublishedFixAndPreservesAltitudeRestrictions()
+    {
+        var clear = A320TabletLoading.ReadArrivalClearance("Cleared ILS runway 18R approach, KLM 1701.", true)!;
+        var restricted = A320TabletLoading.ReadArrivalClearance("Maintain 4,100 feet until established, cleared ILS runway 18R approach.", true)!;
+        Assert.AreEqual(2000, A320AirborneFlows.InterceptTarget(7, 2000, 12, 8, 4100, 4100, clear.AltitudeRestricted, false));
+        Assert.IsNull(A320AirborneFlows.InterceptTarget(7, 2000, 12, 8, 4100, 4100, restricted.AltitudeRestricted, false));
+        Assert.IsNull(A320AirborneFlows.InterceptTarget(7, 2000, 6.7, 8, 4100, 4100, false, false));
+        Assert.IsNull(A320AirborneFlows.InterceptTarget(7, 2000, 14, 8, 4100, 4100, false, true));
+        Assert.IsNull(A320AirborneFlows.InterceptTarget(7, null, 14, 8, 4100, 4100, false, false));
+        Assert.IsNull(A320AirborneFlows.InterceptTarget(7, 2000, 14, 100, 4100, 4100, false, false));
+        Assert.AreEqual(2600, A320AirborneFlows.InterceptTarget(7, 2585, 16, 10, 4100, 4100, false, false));
+        Assert.AreEqual(7300, A320AirborneFlows.InterceptTarget(5100, 7300, 17, 15, 9400, 9400, false, false));
+    }
+
+    [TestMethod]
+    public void IndependentIlsReceiverCanCaptureWhileBothVorRadiosTrackOtherStations()
+    {
+        var state = new Msfs2024Ai.Copilot.AircraftState { Nav1ActiveFrequencyMhz = 113.30, Nav2ActiveFrequencyMhz = 113.95,
+            Nav1HasLocalizer = true, Nav1HasGlideslope = true };
+        var sensors = new A320FlightSensors { Nav3Mhz = 110.10, Nav3Loc = 1, Nav3Gs = 1 };
+        var hz = A320TabletLoading.NormalizeIlsHz(110099998);
+        Assert.AreEqual(110100000, hz);
+        Assert.AreEqual(110550000, A320TabletLoading.NormalizeIlsHz(110550003));
+        Assert.AreEqual((true, true, true), Msfs2024Ai.Copilot.CopilotService.ReadIlsReceivers(state, sensors, hz));
+        sensors.Nav3Loc = 0;
+        Assert.AreEqual((true, false, false), Msfs2024Ai.Copilot.CopilotService.ReadIlsReceivers(state, sensors, hz));
+        sensors.Nav3Mhz = 109.50;
+        Assert.AreEqual((false, false, false), Msfs2024Ai.Copilot.CopilotService.ReadIlsReceivers(state, sensors, hz));
+    }
+
+    [TestMethod]
     public void ArrivalQnhAllowsOneHundredFootOffsetOnlyOnClearedApproach()
     {
         Assert.IsTrue(A320AirborneFlows.ReachArrivalQnh(4000, 4109, 4100, true, 6.7));

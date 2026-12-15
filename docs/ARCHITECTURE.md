@@ -283,8 +283,15 @@ clearances use current Communications options and the aircraft's replies.
 [iniBuilds WASM paths](https://forum.inibuilds.com/topic/24256-how-to-clear-the-wasm-folder/)
 [MSFS Coherent debugger](https://docs.flightsimulator.com/msfs2024/html/6_Programming_APIs/JavaScript/Coherent_GT_Debugger.htm)
 
-For an ILS arrival the controller loads the runway frequency and front
-course from simulator facilities and verifies both radios. It uses the
+For an ILS arrival the controller reads runway elevation, final approach fix
+altitude, frequency and front course from simulator facilities. It rounds
+frequency to the channel and checks NAV1 through NAV4. Frequency and signal
+must match on the same receiver, allowing independent VOR autotuning.
+After a matching ILS clearance without an explicit altitude restriction,
+Full Flight can select the published fix altitude when course and remaining
+distance permit a level intercept. It estimates the path using three degrees
+and reserves half a nautical mile for leveling off. A later ATC altitude takes
+priority. Missing fix data disables this automatic descent. It uses the
 normal A320 landing checklist for lights, flaps, gear, spoilers and
 autobrake. Autoland requires localizer and glideslope capture, both
 autopilots, landing configuration and Tower clearance. Full Flight verifies

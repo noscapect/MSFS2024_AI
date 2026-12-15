@@ -6,7 +6,9 @@ namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 
 internal sealed partial class A320TabletLoading
 {
-    internal sealed record ArrivalIls(int FrequencyHz, double Course);
+    internal sealed record ArrivalIls(int FrequencyHz, double Course, int? ThresholdFeet, int? InterceptFeet);
+
+    internal static int NormalizeIlsHz(int frequency) => (int)Math.Round(frequency / 50000.0) * 50000;
 
     internal async Task TuneArrivalIlsAsync(ArrivalIls ils, CancellationToken token)
     {
@@ -66,11 +68,15 @@ internal sealed partial class A320TabletLoading
             expression, timeout.Token), "arrival-ils", "ready:", "No ILS facility was available for the assigned runway.",
             timeout.Token, acceptPrefix: true).ConfigureAwait(false);
         var fields = response.Split(':');
-        if (fields.Length != 3 || !int.TryParse(fields[1], out var frequency) || frequency is < 108100000 or > 111950000
+        if (fields.Length != 5 || !int.TryParse(fields[1], out var frequency) || frequency is < 108099500 or > 111950500
             || !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var course)
             || course is < 0 or >= 360 || double.IsNaN(course))
             throw new InvalidOperationException("The runway ILS frequency or course is invalid.");
-        return new ArrivalIls(frequency, course);
+        var channel = NormalizeIlsHz(frequency);
+        if (Math.Abs(channel - frequency) > 500) throw new InvalidOperationException("Invalid ILS channel.");
+        return new ArrivalIls(channel, course,
+            int.TryParse(fields[3], out var elevation) && elevation is >= -1500 and <= 15000 ? elevation : null,
+            int.TryParse(fields[4], out var intercept) && intercept is >= 1000 and <= 20000 ? intercept : null);
     }
 
     private const string ArrivalFacilityControls = """
@@ -90,9 +96,9 @@ internal sealed partial class A320TabletLoading
             session.airport = expected.airport;
             session.facility = null;
             session.requestedAt = Date.now();
-            // AirportFacilityDataFlags.Runways.
+            // Request approaches alongside runways for the final approach fix altitude.
             Coherent.call("LOAD_AIRPORT_FROM_STRUCT", { __Type: "JS_ICAO", type: "A", region: "", airport: "",
-                ident: expected.airport }, 64).catch(() => {});
+                ident: expected.airport }, 69).catch(() => {});
         }
         if (!session.facility) return "waiting";
         const designators = ["", "L", "R", "C"];
@@ -102,7 +108,20 @@ internal sealed partial class A320TabletLoading
             const secondary = (ends[1] || "").padStart(2, "0") + (designators[runway.designatorCharSecondary] || "");
             const ils = primary === expected.runway ? runway.primaryILSFrequency
                 : secondary === expected.runway ? runway.secondaryILSFrequency : null;
-            if (ils && ils.freqMHz > 0) return "ready:" + Math.round(ils.freqMHz * 1000000) + ":" + ils.localizerCourse;
+            if (!ils || !(ils.freqMHz > 0)) continue;
+            const elevation = primary === expected.runway ? runway.primaryElevation : runway.secondaryElevation;
+            const threshold = Number.isFinite(elevation) ? elevation : runway.elevation;
+            const fixes = [];
+            for (const app of session.facility.approaches || []) {
+                const end = String(app.runwayNumber).padStart(2, "0")
+                    + (designators[app.runwayDesignation === undefined ? app.runwayDesignator : app.runwayDesignation] || "");
+                if (app.approachType !== 4 || end !== expected.runway) continue;
+                const faf = (app.finalLegs || []).find(leg => (leg.fixTypeFlags & 8) !== 0);
+                if (faf && faf.altitude1 > 0) fixes.push(Math.round(faf.altitude1 / 0.3048));
+            }
+            return ["ready", Math.round(ils.freqMHz * 1000000), ils.localizerCourse,
+                Number.isFinite(threshold) ? Math.round(threshold / 0.3048) : "",
+                fixes.length ? Math.max(...fixes) : ""].join(":");
         }
         return "unavailable";
         """;

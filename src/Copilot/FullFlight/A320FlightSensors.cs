@@ -16,7 +16,8 @@ internal struct A320FlightSensors
         Engine1AntiIce, Engine2AntiIce, V1, Vr, V2, RunwayLength, RudderDeflection,
         FlapLimit, FlapHandle, LeftSlat, RightSlat, LeftFlap, RightFlap, Aileron, CaptainBaroMode, FirstOfficerBaroMode;
     public double MagneticHeading, Ap2Light, ApproachHold, ApproachArm, LocalizerCaptured, GlideSlopeCaptured,
-        SelectedHeading, SelectedSpeed, LandingWeightKg, AltitudeThousands, CaptainLs, FirstOfficerLs;
+        SelectedHeading, SelectedSpeed, LandingWeightKg, AltitudeThousands, CaptainLs, FirstOfficerLs,
+        Nav3Mhz, Nav3Loc, Nav3Gs, Nav4Mhz, Nav4Loc, Nav4Gs;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string NextWaypoint;
 
     public bool FlapsClean => Math.Abs(FlapHandle) < 0.1
@@ -78,7 +79,9 @@ internal struct A320FlightSensors
             ("AUTOPILOT APPROACH CAPTURED", "Bool"), ("AUTOPILOT GLIDESLOPE ACTIVE", "Bool"),
             ("AUTOPILOT HEADING LOCK DIR", "Degrees"), ("AUTOPILOT AIRSPEED HOLD VAR", "Knots"), ("TOTAL WEIGHT", "Kilograms"),
             ("L:INI_ALTITUDE_STATE", "Number"),
-            ("L:INI_LS_CAPTAIN", "Bool"), ("L:INI_LS_FO", "Bool")
+            ("L:INI_LS_CAPTAIN", "Bool"), ("L:INI_LS_FO", "Bool"),
+            ("NAV ACTIVE FREQUENCY:3", "MHz"), ("NAV HAS LOCALIZER:3", "Bool"), ("NAV HAS GLIDE SLOPE:3", "Bool"),
+            ("NAV ACTIVE FREQUENCY:4", "MHz"), ("NAV HAS LOCALIZER:4", "Bool"), ("NAV HAS GLIDE SLOPE:4", "Bool")
         })
             connection.AddToDataDefinition(Data.Flight, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0, SimConnect.SIMCONNECT_UNUSED);
         connection.AddToDataDefinition(Data.Flight, "GPS WP NEXT ID", null, SIMCONNECT_DATATYPE.STRING32, 0,

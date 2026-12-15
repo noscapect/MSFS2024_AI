@@ -11,7 +11,15 @@ internal sealed partial class CopilotService
     {
         if (clearance.Heading.HasValue) Volatile.Write(ref flight.ArrivalVector, clearance);
         else if (clearance.Land) Volatile.Write(ref flight.LandingClearance, clearance);
-        else Volatile.Write(ref flight.ApproachClearance, clearance);
+        else
+        {
+            // A later altitude instruction supersedes the intercept immediately.
+            var existing = Volatile.Read(ref flight.ApproachClearance);
+            if (existing != null && existing.Runway == clearance.Runway && !clearance.AltitudeRestricted)
+                return; // A duplicate readback cannot erase a subsequent altitude assignment.
+            Volatile.Write(ref flight.ApproachBase, clearance.AltitudeRestricted ? null : Volatile.Read(ref flight.ClearedAltitude));
+            Volatile.Write(ref flight.ApproachClearance, clearance);
+        }
     }
 
     private void AdvanceFullFlightArrival(FullFlightAirborne flight, AircraftState state, DateTime now)
@@ -71,16 +79,30 @@ internal sealed partial class CopilotService
             && _procedureRunner.Definition != A320AirborneFlows.ApproachAndLanding)
             StartProcedure(A320AirborneFlows.ApproachAndLanding);
 
-        var ilsTuned = TunedToIls(state.Nav1ActiveFrequencyMhz, ils.FrequencyHz)
-            && TunedToIls(state.Nav2ActiveFrequencyMhz, ils.FrequencyHz);
+        var courseError = Math.Abs(TaxiPosition.Turn(data.MagneticHeading, ils.Course));
+        var prior = Volatile.Read(ref flight.ClearedAltitude);
+        if (approach != null && prior != null && ReferenceEquals(prior, Volatile.Read(ref flight.ApproachBase))
+            && flight.InterceptAltitude == 0 && !flight.LandingGuidanceVerified
+            && A320AirborneFlows.InterceptTarget(ils.ThresholdFeet, ils.InterceptFeet, distance, courseError,
+                data.Altitude, prior.Feet, approach.AltitudeRestricted, data.GlideSlopeCaptured != 0) is int target)
+        {
+            flight.InterceptAltitude = target;
+            flight.NextAltitudeRetry = default;
+            AppendDashboardLog($"Full Flight cleared ILS {runway}: planning {target} ft intercept at {distance:F1} NM, runway elevation {ils.ThresholdFeet} ft, FAF {ils.InterceptFeet?.ToString() ?? "unavailable"}.");
+        }
+
+        // A320 VOR autotuning can change NAV1/2 independently of the ILS.
+        // Match frequency and signal on the same receiver.
+        var receivers = ReadIlsReceivers(state, data, ils.FrequencyHz);
+        var ilsTuned = receivers.Localizer;
         if (ilsTuned && !flight.ArrivalRadioVerified)
-            AppendDashboardLog($"Full Flight verified ILS {runway} on both radios at {ils.FrequencyHz / 1e6:F2} MHz.");
+            AppendDashboardLog($"Full Flight verified ILS {runway} localizer at {ils.FrequencyHz / 1e6:F2} MHz. NAV1-4 {state.Nav1ActiveFrequencyMhz:F2}/{state.Nav2ActiveFrequencyMhz:F2}/{data.Nav3Mhz:F2}/{data.Nav4Mhz:F2}.");
         flight.ArrivalRadioVerified = ilsTuned;
-        if (!ilsTuned && data.GlideSlopeCaptured == 0)
+        if (!receivers.Localizer && data.GlideSlopeCaptured == 0)
         {
             // Use the simulator receivers independently of the MCDU connection.
             // Only retune mismatched receivers and wait for actual NAV readbacks.
-            if (now >= flight.NextRadioFallback)
+            if (!receivers.Tuned && now >= flight.NextRadioFallback)
             {
                 flight.NextRadioFallback = now.AddSeconds(10);
                 if (!TunedToIls(state.Nav1ActiveFrequencyMhz, ils.FrequencyHz))
@@ -90,13 +112,15 @@ internal sealed partial class CopilotService
                 AppLog.Write($"Full Flight ILS {runway} target {ils.FrequencyHz} Hz, NAV1/2 {state.Nav1ActiveFrequencyMhz:F2}/{state.Nav2ActiveFrequencyMhz:F2} MHz.");
                 if (flight.NextIlsTune == default) flight.NextIlsTune = now.AddSeconds(2);
             }
-            if (flight.PendingAltitude == 0) AdvanceFullFlightRadioTuning(flight, ils, now);
+            if (flight.PendingAltitude == 0 && !TunedToIls(data.Nav3Mhz, ils.FrequencyHz))
+                AdvanceFullFlightRadioTuning(flight, ils, now);
         }
 
-        var courseError = Math.Abs(TaxiPosition.Turn(data.MagneticHeading, ils.Course));
-        var signal = state.Nav1HasLocalizer && state.Nav1HasGlideslope;
+        var signal = receivers.GlideSlope;
         // APPR arms both LOC and G/S. A separate LOC toggle could cancel capture.
-        if (A320AirborneFlows.CanArmIls(ilsTuned, state.Nav1HasLocalizer, approach != null || landing != null,
+        var aboveBeam = distance is > 0 && ils.ThresholdFeet is int threshold
+            && data.Altitude - threshold > 50 + distance.Value * 318 + 100;
+        if (!aboveBeam && A320AirborneFlows.CanArmIls(receivers.Tuned, receivers.Localizer, approach != null || landing != null,
                 distance, courseError, data.ApproachArmed, data.IlsCaptured)
             && !flight.ApproachCommanded)
         {
@@ -132,8 +156,9 @@ internal sealed partial class CopilotService
         }
 
         flight.Status = flight.LandingGuidanceVerified ? $"Autoland tracking ILS {runway}."
-            : !ilsTuned ? $"Tuning ILS {runway}."
+            : !ilsTuned ? (receivers.Tuned ? $"Waiting for ILS {runway} localizer signal." : $"Tuning ILS {runway}.")
             : approach == null && landing == null ? $"Following the arrival. Waiting for ILS {runway} clearance."
+            : aboveBeam && !flight.ApproachCommanded ? $"Above the ILS {runway} path. Monitoring descent."
             : flight.ApproachCommanded ? $"Intercepting ILS {runway}."
             : $"Preparing to intercept ILS {runway}.";
     }
@@ -209,6 +234,24 @@ internal sealed partial class CopilotService
         }
         if (flight.ArrivalIlsLookup == null && now >= flight.NextIlsLookup && A320TabletLoading.FromPlan(flight.Plan) is { } tablet)
             flight.ArrivalIlsLookup = tablet.ReadArrivalIlsAsync(flight.Plan.DestinationIcao, runway, flight.Cancellation.Token);
+    }
+
+    internal static (bool Tuned, bool Localizer, bool GlideSlope) ReadIlsReceivers(
+        AircraftState state, A320FlightSensors data, int frequency)
+    {
+        bool tuned = false, localizer = false, glide = false;
+        void Observe(double mhz, bool loc, bool gs)
+        {
+            if (!TunedToIls(mhz, frequency)) return;
+            tuned = true;
+            localizer |= loc;
+            glide |= loc && gs;
+        }
+        Observe(state.Nav1ActiveFrequencyMhz, state.Nav1HasLocalizer, state.Nav1HasGlideslope);
+        Observe(state.Nav2ActiveFrequencyMhz, state.Nav2HasLocalizer, state.Nav2HasGlideslope);
+        Observe(data.Nav3Mhz, data.Nav3Loc != 0, data.Nav3Gs != 0);
+        Observe(data.Nav4Mhz, data.Nav4Loc != 0, data.Nav4Gs != 0);
+        return (tuned, localizer, glide);
     }
 
     internal static bool TunedToIls(double frequencyMhz, int ilsFrequencyHz) => Math.Abs(frequencyMhz * 1000000 - ilsFrequencyHz) < 1000;

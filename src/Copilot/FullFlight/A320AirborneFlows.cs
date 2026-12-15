@@ -14,6 +14,24 @@ internal static class A320AirborneFlows
             && selected <= level + 100 && altitude <= level + 150;
     }
 
+    // Use the navdata FAF altitude. The nominal 3-degree path only checks
+    // whether a level intercept is still attainable on this simulator pass.
+    internal static int? InterceptTarget(int? elevation, int? faf, double? distance, double courseError,
+        double altitude, int selected, bool restricted, bool glideCaptured)
+    {
+        if (restricted || glideCaptured || elevation is not int threshold || distance is not (>= 7 and <= 25)
+            || !(courseError <= 55) || !(altitude > threshold)) return null;
+        if (faf is not int fix || fix - threshold is < 1200 or > 6000) return null;
+        var target = (int)Math.Ceiling(fix / 100.0) * 100;
+        if (target >= selected || target >= altitude || target < 1000) return null;
+        var interceptNm = (target - threshold - 50) / 318.0;
+        // Reserve half a mile for leveling off. Above the nominal beam now
+        // can still mean below it at the FAF after a normal open descent.
+        var remaining = distance.Value - interceptNm;
+        if (remaining < 1 || altitude - target > (remaining - 0.5) * 400) return null;
+        return target;
+    }
+
     internal static bool CanArmIls(bool tuned, bool localizer, bool cleared, double? distanceNm,
         double courseError, bool armed, bool captured) =>
         tuned && localizer && cleared && distanceNm is >= 1 and <= 23

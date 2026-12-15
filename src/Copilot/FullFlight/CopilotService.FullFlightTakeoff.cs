@@ -51,6 +51,9 @@ internal sealed partial class CopilotService
         public DateTime? LineupPowerSince, ApLostSince, CruiseStableSince;
         public A320TabletLoading.AltitudeClearance? ClearedAltitude;
         public int AppliedAltitude, PendingAltitude;
+        public A320TabletLoading.AltitudeClearance? ApproachBase;
+        public int InterceptAltitude;
+        public DateTime NextDescentCheck;
         public bool DescentStarted;
         public bool ArrivalBaroTransitionReached;
         public int ArrivalAtcQnh, VerifiedArrivalQnh;

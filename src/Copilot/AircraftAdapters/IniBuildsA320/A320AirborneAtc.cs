@@ -12,7 +12,7 @@ internal sealed partial class A320TabletLoading
 
     internal sealed record TakeoffAuthority(string Identity, string Runway, int InitialAltitude);
     internal sealed record AltitudeClearance(int Feet, bool Descent = false);
-    internal sealed record ArrivalClearance(string? Runway = null, int? Heading = null, bool Land = false);
+    internal sealed record ArrivalClearance(string? Runway = null, int? Heading = null, bool Land = false, bool AltitudeRestricted = false);
 
     internal static string? ReadTakeoffRunway(string message)
     {
@@ -64,7 +64,8 @@ internal sealed partial class A320TabletLoading
         if (runway != null && Regex.IsMatch(message, @"\bcleared\s+to\s+land\b", RegexOptions.IgnoreCase))
             return new ArrivalClearance(runway, Land: true);
         if (runway != null && IsApproachClearance(message) && Regex.IsMatch(message, @"\bILS\b", RegexOptions.IgnoreCase))
-            return new ArrivalClearance(runway);
+            return new ArrivalClearance(runway, AltitudeRestricted:
+                Regex.IsMatch(message, @"\b(?:maintain|descend|above|below|until|altitude|at least)\b", RegexOptions.IgnoreCase));
         if (!arrivalStarted) return null;
         var heading = Regex.Match(message, @"\b(?:turn\s+(?:left|right)(?:\s+to)?(?:\s+heading)?|(?:fly|maintain)\s+heading)\s+(\d{1,3})\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

@@ -58,7 +58,9 @@ internal sealed partial class CopilotService
 
         var clearance = Volatile.Read(ref flight.ClearedAltitude);
         if (clearance == null) return;
-        var cleared = clearance.Feet;
+        var cleared = EffectiveAltitude(flight, clearance);
+        if (flight.InterceptAltitude != 0 && !ReferenceEquals(clearance, Volatile.Read(ref flight.ApproachBase)))
+            flight.InterceptAltitude = 0;
         var cruiseAltitude = A320TabletLoading.EffectiveCruiseAltitude(flight.Plan.CruiseAltitudeFeet!.Value, cleared);
         if (data.GlideSlopeCaptured == 0 && !flight.LandingGuidanceVerified
             && flight.PendingAltitude == 0 && now >= flight.NextAltitudeRetry && cleared != flight.AppliedAltitude)
@@ -70,8 +72,21 @@ internal sealed partial class CopilotService
                 flight.CruiseDeviationSince = default;
                 flight.CruiseStableSince = null;
             }
-            flight.Status = $"Setting the ATC-cleared altitude of {cleared:N0} ft.";
+            flight.Status = $"Setting the {(cleared == clearance.Feet ? "ATC" : "ILS intercept")} altitude of {cleared:N0} ft.";
             _ = SetFullFlightClimbAltitudeAsync(flight, cleared);
+        }
+        if (flight.DescentStarted && (clearance.Descent || flight.InterceptAltitude > 0) && flight.PendingAltitude == 0 && cleared == flight.AppliedAltitude
+            && data.GlideSlopeCaptured == 0 && !flight.LandingGuidanceVerified && data.Altitude > cleared + 350
+            && data.VerticalSpeed > -200 && now >= flight.NextDescentCheck && now >= flight.NextAltitudeRetry)
+        {
+            flight.NextDescentCheck = now.AddSeconds(12);
+            if (Math.Abs(data.SelectedAltitude - cleared) <= 50)
+                SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_PULL_COMMAND)");
+            else
+            {
+                flight.PendingAltitude = cleared;
+                _ = SetFullFlightClimbAltitudeAsync(flight, cleared);
+            }
         }
         if (!flight.DescentStarted && flight.AltitudeSetBy != default && now > flight.AltitudeSetBy)
         {
@@ -295,6 +310,10 @@ internal sealed partial class CopilotService
         else SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)");
     }
 
+    private static int EffectiveAltitude(FullFlightAirborne flight, A320TabletLoading.AltitudeClearance? clearance) =>
+        flight.InterceptAltitude > 0 && clearance != null && ReferenceEquals(clearance, Volatile.Read(ref flight.ApproachBase))
+            ? flight.InterceptAltitude : clearance?.Feet ?? 0;
+
     private async Task SetFullFlightClimbAltitudeAsync(FullFlightAirborne flight, int altitude)
     {
         try
@@ -309,7 +328,7 @@ internal sealed partial class CopilotService
                     SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_MODE_COMMAND)");
                     await Task.Delay(500, flight.Cancellation.Token);
                     if (_fullFlightAirborne != flight || flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround
-                        || Volatile.Read(ref flight.ClearedAltitude)?.Feet != altitude || flight.Sensors.GlideSlopeCaptured != 0) return;
+                        || EffectiveAltitude(flight, Volatile.Read(ref flight.ClearedAltitude)) != altitude || flight.Sensors.GlideSlopeCaptured != 0) return;
                 }
                 SendFullFlightIndexedTarget(CopilotEvent.FullFlightSetAltitude, (uint)altitude, 1);
             }
@@ -317,19 +336,20 @@ internal sealed partial class CopilotService
             {
                 await Task.WhenAny(tuning);
                 if (_fullFlightAirborne != flight || flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround
-                    || Volatile.Read(ref flight.ClearedAltitude)?.Feet != altitude || flight.Sensors.GlideSlopeCaptured != 0) return;
+                    || EffectiveAltitude(flight, Volatile.Read(ref flight.ClearedAltitude)) != altitude || flight.Sensors.GlideSlopeCaptured != 0) return;
             }
-            bool StillCleared() => Volatile.Read(ref flight.ClearedAltitude)?.Feet == altitude;
+            bool StillCleared() => EffectiveAltitude(flight, Volatile.Read(ref flight.ClearedAltitude)) == altitude;
             await tablet.SetClearedAltitudeAsync(altitude, flight.Cancellation.Token, StillCleared);
             if (!StillCleared()) return;
             if (_fullFlightAirborne != flight || flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround) return;
             if (flight.Sensors.GlideSlopeCaptured == 0 && !flight.LandingGuidanceVerified
-                && Volatile.Read(ref flight.ClearedAltitude)?.Feet == altitude)
+                && EffectiveAltitude(flight, Volatile.Read(ref flight.ClearedAltitude)) == altitude)
                 SendA320FlightCommand((flight.DescentStarted || Volatile.Read(ref flight.ClearedAltitude)?.Descent == true) && altitude < flight.Sensors.Altitude - 250
                     ? "1 (>L:INI_FCU_ALTITUDE_PULL_COMMAND)" : "1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)");
             flight.AppliedAltitude = altitude;
             flight.AltitudeSetBy = DateTime.UtcNow.AddSeconds(35);
-            AppendDashboardLog($"Full Flight verified the FCU at the ATC-cleared altitude of {altitude:N0} ft.");
+            flight.NextDescentCheck = DateTime.UtcNow.AddSeconds(12);
+            AppendDashboardLog($"Full Flight verified the FCU at the {(altitude == flight.InterceptAltitude ? "ILS intercept" : "ATC-cleared")} altitude of {altitude:N0} ft.");
         }
         catch (Exception ex) when (ex is HttpRequestException or WebSocketException or OperationCanceledException
             or IOException or InvalidOperationException or COMException)

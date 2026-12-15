@@ -36,6 +36,29 @@ public sealed class A320TaxiTests
     }
 
     [TestMethod]
+    public void HeathrowHoldStopsBeforeTheSameRunwayCrossing()
+    {
+        const string instruction = "KLM 1701 , taxi to and hold short of runway 27R using taxiway B L21 A A3 A2 cross runway 27R A1. Contact tower on 118.705 when ready.";
+        var clearance = A320TabletLoading.ParseDepartureTaxiClearance(instruction);
+        Assert.AreEqual("27R", clearance?.Runway);
+        CollectionAssert.AreEqual(new[] { "B", "L21", "A", "A3", "A2" }, clearance!.Taxiways.ToArray());
+        Assert.IsNull(A320TabletLoading.ParseDepartureTaxiClearance(instruction.Replace("cross runway 27R", "cross runway 27L")));
+        Assert.IsNull(A320TabletLoading.ParseDepartureTaxiClearance(instruction + " Cross runway 09L."));
+        var nodes = new Dictionary<int, TaxiNode>
+        {
+            [0] = new(new TaxiPosition(0, 0), 2),
+            [1] = new(new TaxiPosition(0, 30), 1),
+            [2] = new(new TaxiPosition(0, 55), 1)
+        };
+        var legs = new[] { new TaxiLeg(new TaxiPosition(0, -24), nodes[0].Position, 25),
+            new TaxiLeg(nodes[0].Position, nodes[1].Position, 25), new TaxiLeg(nodes[1].Position, nodes[2].Position, 25) };
+        var edges = new[] { new TaxiEdge(0, 1, 25, "A3", false, ""), new TaxiEdge(1, 2, 25, "A2", false, "") };
+        Assert.IsTrue(A320TaxiRoute.EntryMatches(legs, 0, 2, clearance.Taxiways, nodes, edges.ToLookup(e => e.Start)));
+        edges[1] = edges[1] with { Name = "A1" };
+        Assert.IsFalse(A320TaxiRoute.EntryMatches(legs, 0, 2, clearance.Taxiways, nodes, edges.ToLookup(e => e.Start)));
+    }
+
+    [TestMethod]
     public void ReadsNamedHoldShortClearanceAndRejectsRunwayCrossing()
     {
         var clearance = A320TabletLoading.ParseDepartureTaxiClearance(

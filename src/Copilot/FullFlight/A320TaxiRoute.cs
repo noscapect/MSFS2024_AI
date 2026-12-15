@@ -116,6 +116,12 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             .Where(edge => !runways.Any(item => IntersectsRunway(nodes[edge.Start].Position, nodes[edge.End].Position, item)))
             .ToArray();
         var adjacency = usable.ToLookup(edge => edge.Start);
+        // Only inspect these edges after the runway-entry planner has validated
+        // a lineup. Taxi search must never use links inside the runway buffer.
+        var entryLinks = new Lazy<ILookup<int, TaxiEdge>>(() => edges
+            .Where(e => !e.Runway && e.Width >= 10 && nodes.ContainsKey(e.Start) && nodes.ContainsKey(e.End))
+            .SelectMany(e => new[] { e, e with { Start = e.End, End = e.Start } })
+            .ToLookup(e => e.Start));
         var names = clearance.Taxiways;
         // A scenery junction can carry the connecting lane's name only on
         // a branch. Count the junction without driving down that branch and back.
@@ -196,7 +202,11 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             if (first.Value.Count == 0) queue.Remove(first.Key);
             if (costs[step] != first.Key) continue;
             furthest = Math.Max(furthest, step.Taxiway);
-            if (holds.Contains(step.Node) && step.Taxiway == clearance.Taxiways.Count - 1)
+            var complete = step.Taxiway == names.Count - 1;
+            // A named entry may begin on the far side of the hold marking.
+            // Verify those names on the separate lineup path, never taxi past it.
+            if (holds.Contains(step.Node) && (complete || requireRunwayEntry && nodes[step.Node].RunwayHoldShort
+                && step.Taxiway >= 0 && entryLinks.Value[step.Node].Any(edge => edge.Name == names[step.Taxiway + 1])))
             {
                 var result = new List<TaxiLeg>();
                 for (Step? cursor = step; cursor is Step reached; cursor = legs[reached].Previous)
@@ -210,13 +220,15 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
                 if (TrimToHold(result, 24))
                 {
                     var final = result[result.Count - 1];
-                    if (!requireRunwayEntry || A320RunwayEntry.Plan(final.End, (final.End - final.Start).Bearing,
-                        clearance.Runway, nodes, edges, runways, hold) != null)
+                    var entry = requireRunwayEntry ? A320RunwayEntry.Plan(final.End, (final.End - final.Start).Bearing,
+                        clearance.Runway, nodes, edges, runways, hold) : null;
+                    if (!requireRunwayEntry || entry?.Route is { } lineup && (complete ||
+                        EntryMatches(lineup.Legs, step.Node, step.Taxiway, names, nodes, entryLinks.Value)))
                     {
                         error = "";
                         return new A320TaxiRoute(clearance.Runway, result, hold, outsideTaxiway);
                     }
-                    if (allowHoldOnly && nodes[step.Node].RunwayHoldShort)
+                    if (complete && allowHoldOnly && nodes[step.Node].RunwayHoldShort)
                         holdOnly ??= new A320TaxiRoute(clearance.Runway, result, hold, outsideTaxiway);
                     error = "The cleared taxi route does not lead to a verified departure-end runway entry.";
                 }
@@ -317,6 +329,33 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             gap = Math.Min(gap, (position - center).Length - leg.Width / 2);
         }
         return gap;
+    }
+
+    internal static bool EntryMatches(IReadOnlyList<TaxiLeg> legs, int hold, int index, IReadOnlyList<string> names,
+        IReadOnlyDictionary<int, TaxiNode> nodes, ILookup<int, TaxiEdge> adjacency)
+    {
+        var current = hold;
+        var started = false;
+        foreach (var leg in legs)
+        {
+            if (!started && leg.Start != nodes[hold].Position) continue;
+            started = true;
+            if (leg.Start != nodes[current].Position) return false;
+            var found = false;
+            foreach (var edge in adjacency[current])
+            {
+                if (nodes[edge.End].Position != leg.End) continue;
+                var next = EnterTaxiway(names, index, edge.Name);
+                if (next < -1) continue;
+                index = next;
+                current = edge.End;
+                found = true;
+                break;
+            }
+            if (!found) return false;
+            if (index == names.Count - 1) return true;
+        }
+        return false;
     }
 
     private static int EnterTaxiway(IReadOnlyList<string> names, int index, string name)

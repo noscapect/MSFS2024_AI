@@ -67,14 +67,27 @@ internal sealed partial class A320TabletLoading
         var match = Regex.Match(message,
             @"\btaxi to and hold short of runway\s+([0-9]{1,2})\s*(left|right|center|centre|[LRC])?\s+(?:via|using) taxiways?\s+([^.!?]+)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        if (!match.Success || !int.TryParse(match.Groups[1].Value, out var number) || number is < 1 or > 36
-            || Regex.IsMatch(message, @"\bcross\b", RegexOptions.IgnoreCase)) return null;
-        var waypoints = Regex.Split(match.Groups[3].Value.Trim(), @"[\s,]+")
+        if (!match.Success || !int.TryParse(match.Groups[1].Value, out var number) || number is < 1 or > 36)
+            return null;
+        var runway = ReadRunway(match.Value);
+        if (runway == null) return null;
+        var route = match.Groups[3].Value.Trim();
+        var crossings = Regex.Matches(message, @"\bcross\b", RegexOptions.IgnoreCase);
+        if (crossings.Count != 0)
+        {
+            // MSFS can append a crossing of the departure runway to the
+            // hold-short instruction. Only consume the route BEFORE it.
+            var crossing = Regex.Match(route,
+                @"\s+cross\s+runway\s+\d{1,2}\s*(?:left|right|center|centre|[LRC])?\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (crossings.Count != 1 || !crossing.Success || ReadRunway(crossing.Value) != runway) return null;
+            route = route.Substring(0, crossing.Index).TrimEnd(' ', ',');
+        }
+        var waypoints = Regex.Split(route, @"[\s,]+")
             .Select(name => name.ToUpperInvariant()).ToArray();
         if (waypoints.Length == 0 || waypoints.Any(name => !Regex.IsMatch(name, @"\A[A-Z][A-Z0-9]{0,5}\z")
             || name is "AND" or "THEN" or "HOLD" or "CONTACT")) return null;
-        var suffix = match.Groups[2].Value.ToUpperInvariant();
-        return new A320TaxiClearance(number.ToString("00") + (suffix.Length == 0 ? "" : suffix.Substring(0, 1)), waypoints);
+        return new A320TaxiClearance(runway, waypoints);
     }
 
     public async Task<A320TaxiClearance> RequestDepartureTaxiAsync(CancellationToken sessionToken)

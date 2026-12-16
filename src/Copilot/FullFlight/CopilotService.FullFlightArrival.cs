@@ -48,6 +48,7 @@ internal sealed partial class CopilotService
         if (landing?.Runway != runway) landing = null;
 
         if (!_completedProcedureIds.Contains(A320ProcedureLibrary.DescentPreparation.Id)
+            && _procedureRunner.Definition != A320AirborneFlows.ApproachAndLanding
             && _procedureRunner.Definition != A320AirborneFlows.DescentPreparation)
             StartProcedure(A320AirborneFlows.DescentPreparation);
 
@@ -74,9 +75,16 @@ internal sealed partial class CopilotService
             return;
         }
         state.FullFlightArrivalIlsReady = true;
-        if (_completedProcedureIds.Contains(A320ProcedureLibrary.DescentPreparation.Id)
-            && _procedureRunner.Definition != A320AirborneFlows.ApproachAndLanding)
+        AdvanceDestinationEntry(flight, state, ils, now);
+        // Keep landing configuration independent of a delayed METAR or tablet.
+        if (_procedureRunner.Definition != A320AirborneFlows.ApproachAndLanding
+            && (_completedProcedureIds.Contains(A320ProcedureLibrary.DescentPreparation.Id)
+                || distance is > 0 and <= 16 && data.Agl <= 10000))
+        {
+            if (!flight.DestinationSubmitted)
+                AppendDashboardLog("Flow 9 destination data pending. Starting landing configuration without marking Flow 9 complete.");
             StartProcedure(A320AirborneFlows.ApproachAndLanding);
+        }
 
         var courseError = Math.Abs(TaxiPosition.Turn(data.MagneticHeading, ils.Course));
         var prior = Volatile.Read(ref flight.ClearedAltitude);
@@ -132,13 +140,13 @@ internal sealed partial class CopilotService
             flight.ApproachCommanded = true;
             flight.ApproachAttempts++;
             flight.NextApproachAttempt = now.AddSeconds(12);
-            SendA320FlightCommand("1 (>L:AP7_BUTTON)");
+            SendInputEventPulse(1610378833731472627UL); // AIRLINER_FCU_SEL_APPR
             AppendDashboardLog($"Full Flight requested APPR for ILS {runway} at {distance:F1} NM (attempt {flight.ApproachAttempts}, LOC signal {ilsTuned}, GS signal {signal}).");
         }
         if ((data.ApproachArmed || data.IlsCaptured) && data.Ap2Light == 0 && flight.LastSecondAutopilot == default)
         {
             flight.LastSecondAutopilot = now;
-            SendA320FlightCommand("1 (>L:INI_AP2_BUTTON)");
+            SendInputEventPulse(355349140643692449UL); // AIRLINER_FCU_SEL_AP2
         }
 
         var height = state.RadioHeightFeet > 0 ? state.RadioHeightFeet : data.Agl;
@@ -195,7 +203,7 @@ internal sealed partial class CopilotService
                     TaxiPosition.Turn(ils.Course, data.MagneticHeading), data.GroundSpeed);
                 if (heading.HasValue && !final.AcceptVector(heading.Value, ils.Course, levelBy))
                     heading = null;
-                if ((!heading.HasValue || conflict)
+                if (!data.ManagedHeading && (!heading.HasValue || conflict)
                     && (flight.UsingFinalHeading || final.Along <= capture || Math.Abs(final.Cross) > 0.35 || courseError > 10))
                     heading = desired;
             }
@@ -217,8 +225,9 @@ internal sealed partial class CopilotService
             }
             else flight.VectorDivergingSince = default;
         }
-        flight.UsingFinalHeading = planned && heading.HasValue && data.LocalizerCaptured == 0;
-        if (data.LocalizerCaptured != 0 || data.GlideSlopeCaptured != 0) heading = null;
+        if (data.ApproachArmed || data.LocalizerCaptured != 0 || data.GlideSlopeCaptured != 0
+            || planned && data.ManagedHeading && (vector == null || conflict)) heading = null;
+        flight.UsingFinalHeading = planned && heading.HasValue;
         if (heading.HasValue && !flight.ArrivalHeading.HasValue)
         {
             flight.HeadingRequested = now;
@@ -230,7 +239,7 @@ internal sealed partial class CopilotService
 
     private void TrackArrivalHeading(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
     {
-        if (flight.ArrivalHeading is not int demand || !data.Ap1Engaged || data.OnGround != 0
+        if (data.ApproachArmed || flight.ArrivalHeading is not int demand || !data.Ap1Engaged || data.OnGround != 0
             || data.LocalizerCaptured != 0 || data.GlideSlopeCaptured != 0 || flight.LandingGuidanceVerified) return;
         var error = TaxiPosition.Turn(data.SelectedHeading, demand);
         var actual = Math.Abs(TaxiPosition.Turn(data.MagneticHeading, demand));
@@ -257,9 +266,35 @@ internal sealed partial class CopilotService
             SendA320FlightCommand(error > 0 ? "1 (>L:INI_HEADING_DIAL_UP_COMMAND)" : "1 (>L:INI_HEADING_DIAL_DN_COMMAND)");
     }
 
+    private void AdvanceDestinationEntry(FullFlightAirborne flight, AircraftState state,
+        A320TabletLoading.ArrivalIls ils, DateTime now)
+    {
+        if (flight.DestinationEntry is { IsCompleted: true } entry)
+        {
+            flight.DestinationEntry = null;
+            flight.DestinationCancellation?.Dispose();
+            flight.DestinationCancellation = null;
+            flight.DestinationSubmitted = entry.Status == TaskStatus.RanToCompletion;
+            if (flight.DestinationSubmitted)
+                AppendDashboardLog($"Full Flight PERF APPR submitted {entry.Result}. Field values require MCDU confirmation.");
+            else
+            {
+                flight.NextDestinationEntry = now.AddSeconds(15);
+                AppendDashboardLog($"Full Flight PERF APPR incomplete: {entry.Exception?.GetBaseException().Message ?? "timeout"}. Retrying.");
+            }
+        }
+        state.FullFlightDestinationSubmitted = flight.DestinationSubmitted;
+        if (flight.DestinationSubmitted || flight.DestinationEntry != null || now < flight.NextDestinationEntry
+            || flight.ArrivalIlsTune is { IsCompleted: false } || flight.Sensors.GlideSlopeCaptured != 0
+            || flight.Sensors.Agl < 1500 || A320TabletLoading.FromPlan(flight.Plan) is not { } tablet) return;
+        flight.DestinationCancellation = CancellationTokenSource.CreateLinkedTokenSource(flight.Cancellation.Token);
+        flight.DestinationEntry = tablet.EnterDestinationAsync(flight.Plan.DestinationIcao, ils,
+            state.DecisionHeightFeet, flight.DestinationCancellation.Token);
+    }
+
     private void AdvanceFullFlightRadioTuning(FullFlightAirborne flight, A320TabletLoading.ArrivalIls ils, DateTime now)
     {
-        if (flight.ArrivalIlsTune is { IsCompleted: false }) return;
+        if (flight.ArrivalIlsTune is { IsCompleted: false } || flight.DestinationEntry is { IsCompleted: false }) return;
         if (flight.ArrivalIlsTune?.Exception is { } error)
             AppLog.Write($"Full Flight RAD NAV: {error.GetBaseException().Message}");
         flight.ArrivalIlsTune = null;
@@ -293,6 +328,7 @@ internal sealed partial class CopilotService
         }
         flight.LandingGuidanceVerified = false;
         flight.StopReason = reason;
+        flight.DestinationCancellation?.Cancel();
         flight.GoAroundStartAltitude = flight.Sensors.Altitude;
         SetDepartureStage(flight, DepartureStage.GoAround, "Going around. " + reason, now);
         AppendDashboardLog(flight.Status);
@@ -315,7 +351,10 @@ internal sealed partial class CopilotService
         }
         if (now - flight.LastClimbCommand < TimeSpan.FromSeconds(1)) return;
         flight.LastClimbCommand = now;
-        SendFlightThrottle(flight.GoAroundClimbVerified ? flight.Throttle.ClimbCommands() : flight.Throttle.TakeoffCommands());
+        var levelAcceleration = !flight.GoAroundClimbVerified && data.VerticalSpeed < 400
+            && now - flight.Since >= TimeSpan.FromSeconds(5) && data.Ias >= 190;
+        SendFlightThrottle(levelAcceleration ? flight.Throttle.StabilizingCommands(0.45)
+            : flight.GoAroundClimbVerified ? flight.Throttle.ClimbCommands() : flight.Throttle.TakeoffCommands());
     }
 
     private void LoadFullFlightArrivalIls(FullFlightAirborne flight, string runway, DateTime now)

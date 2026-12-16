@@ -35,6 +35,7 @@ internal sealed class AircraftState
     public bool FullFlightCruiseBelowLightingThreshold { get; set; }
     public bool FullFlightCruiseEstablished { get; set; }
     public bool FullFlightCruiseStable { get; set; }
+    public bool FullFlightDestinationSubmitted { get; set; }
     public bool FullFlightArrivalIlsReady { get; set; }
     public bool FullFlightArrivalStarted { get; set; }
     public bool FullFlightLandingVerified { get; set; }

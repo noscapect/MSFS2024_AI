@@ -1,4 +1,5 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Msfs2024Ai.Copilot;
 using Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 using Msfs2024Ai.Copilot.FullFlight;
 using Msfs2024Ai.Copilot.Procedures;
@@ -75,6 +76,29 @@ public sealed class A320AirborneTests
         Assert.IsFalse(gate.IsComplete(state));
         state.ApproachDistanceToTouchdownNm = 15;
         Assert.IsTrue(gate.IsComplete(state));
+    }
+
+    [TestMethod]
+    public void DestinationRequiresPerfSubmissionEvenWhenIlsIsReady()
+    {
+        var step = A320AirborneFlows.DescentPreparation.Steps.Single(s => s.Id == "captain-destination-data");
+        var state = new AircraftState { FullFlightArrivalIlsReady = true };
+        Assert.IsFalse(step.IsComplete(state));
+        state.FullFlightDestinationSubmitted = true;
+        Assert.IsTrue(step.IsComplete(state));
+    }
+
+    [TestMethod]
+    public void PerfApprUsesDestinationWeatherMagneticWindAndSimulatorMinimum()
+    {
+        var ils = new A320TabletLoading.ArrivalIls(110100000, 181, 7, 2000, TrueCourse: 183);
+        var report = "METAR EHAM 161125Z 21014KT 180V240 9999 FEW017 BKN020 11/07 Q1017 TEMPO BKN022";
+        CollectionAssert.AreEqual(new[] { "1017", "11", "208/14", "200" },
+            A320TabletLoading.DestinationFields("EHAM", report, ils, 200));
+        CollectionAssert.AreEqual(new[] { "1013", "05-", "358/12", "150" },
+            A320TabletLoading.DestinationFields("KJFK", "KJFK 161125Z 36012G19KT M05/M10 A2992", ils, 150));
+        Assert.ThrowsException<InvalidOperationException>(() => A320TabletLoading.DestinationFields("EBBR", report, ils, 200));
+        Assert.ThrowsException<InvalidOperationException>(() => A320TabletLoading.DestinationFields("EHAM", report, ils, 0));
     }
 
     [TestMethod]

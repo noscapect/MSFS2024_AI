@@ -319,7 +319,7 @@ internal sealed partial class A320TabletLoading
             const tablet = document.querySelector("ini-efb-a320neo");
             const onGround = sim("SIM ON GROUND", "bool");
             const climbAltitude = action.startsWith("climb-fcu-altitude-") || action === "airborne-identity"
-                || action === "arrival-ils" || action.startsWith("arrival-radio-");
+                || action === "arrival-ils" || action.startsWith("arrival-radio-") || action.startsWith("arrival-perf-");
             if (!tablet) return "blocked";
             const airportsMatch = airports.every((name, i) => sim("L:" + name, "number") === expected.airports[i]);
             // Only the parked OFP download may replace another route. Verification

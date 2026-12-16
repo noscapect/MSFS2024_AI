@@ -62,7 +62,7 @@ internal static class A320AirborneFlows
 
     public static readonly ProcedureDefinition DescentPreparation = WithVerification(A320ProcedureLibrary.DescentPreparation,
         ("captain-arrival-data", "Destination runway and ILS loaded", state => state.FullFlightArrivalIlsReady),
-        ("captain-destination-data", "Destination ILS frequency and final course identified", state => state.FullFlightArrivalIlsReady),
+        ("captain-destination-data", "MCDU PERF APPR weather and radio minimum submitted", state => state.FullFlightDestinationSubmitted),
         ("captain-descent-review", "Arrival descent active", state => state.FullFlightArrivalStarted));
 
     public static readonly ProcedureDefinition ApproachAndLanding = WithVerification(A320ProcedureLibrary.ApproachAndLanding,

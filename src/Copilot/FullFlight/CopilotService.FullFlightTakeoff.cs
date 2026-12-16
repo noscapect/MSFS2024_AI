@@ -70,6 +70,10 @@ internal sealed partial class CopilotService
         public Task<A320TabletLoading.ArrivalIls>? ArrivalIlsLookup;
         public A320TabletLoading.ArrivalIls? ArrivalIls;
         public Task? ArrivalIlsTune;
+        public Task<string>? DestinationEntry;
+        public bool DestinationSubmitted;
+        public DateTime NextDestinationEntry;
+        public CancellationTokenSource? DestinationCancellation;
         public DateTime NextLsCommand, NextRadioFallback;
         public DateTime NextIlsLookup, NextIlsTune, LastApproachSpeed, LastArrivalVector, LastSecondAutopilot;
         public int LastArrivalSpeedTarget;

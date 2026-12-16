@@ -128,3 +128,18 @@ above the managed target. This leaves the FCU speed target unchanged.
 Live verification pending for airborne signal transitions, recovery pulses
 and the backup thrust reduction. The parked aircraft returned zero for
 both autothrottle signals.
+
+### Full Flight A320neo V2 descent and ILS
+
+Flow 9 requests the planned airport METAR from MSFS and enters QNH,
+temperature, magnetic wind and the simulator radio decision height on
+the captain PERF APPR page. The decision height comes from the simulator
+setting and is not checked against published minima. Submission requires
+the PERF APPR page and acknowledged key writes. The bridge cannot confirm
+the final field text. An incomplete submission is retried and does not
+count as completed by loading ILS data alone.
+
+Full Flight uses the A320 input events AIRLINER_FCU_SEL_APPR
+(1610378833731472627) and AIRLINER_FCU_SEL_AP2 (355349140643692449).
+Verify in MSFS that the FCU arms APPR and the aircraft captures LOC and
+G/S. Reception of both signals alone does not demonstrate capture.

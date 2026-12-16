@@ -18,6 +18,8 @@ internal sealed partial class CopilotService
     {
         public readonly ImportedFlightPlan Plan = plan;
         public readonly A320ArrivalProfile Profile = new(plan);
+        public int? ArrivalHeading;
+        public DateTime NextHeadingDial, NextHeadingReport, HeadingRequested, NextHeadingPull;
         public bool UsingFinalHeading, DragOwned, DragRetracting, ReportedConflict, ReachedCruise;
         public DateTime NextDragCommand, VectorDivergingSince;
         public double VectorStartDistance;
@@ -29,6 +31,7 @@ internal sealed partial class CopilotService
         public A320FlightSensors Sensors;
         public DepartureStage Stage;
         public DateTime Since = DateTime.UtcNow;
+        public bool WaitingForFrames;
         public DateTime LastFrame, LastControl, LastIceCommand, LastClimbCommand, LastBaroCommand, LastFlapsCommand;
         public string Status = "Verifying the holding point and takeoff performance.";
         public string? AtcError, StopReason;
@@ -174,6 +177,7 @@ internal sealed partial class CopilotService
     private void AdvanceFullFlightAirborne(AircraftState state, DateTime now)
     {
         if (_fullFlightAirborne is not { } flight) return;
+        if (flight.LastFrame != default && now - flight.LastFrame > FullFlightTelemetryTimeout) return;
         try { AdvanceOwnedDeparture(flight, state, now); }
         catch (COMException ex)
         {
@@ -470,6 +474,16 @@ internal sealed partial class CopilotService
     private void OnFullFlightAirborneSensors(A320FlightSensors data, DateTime now)
     {
         if (_fullFlightAirborne is not { } flight) return;
+        if (flight.WaitingForFrames)
+        {
+            flight.WaitingForFrames = false;
+            AppendDashboardLog($"Full Flight telemetry resumed after {(now - flight.LastFrame).TotalSeconds:F1} seconds.");
+            if (!data.Ap1Engaged || data.OnGround != 0)
+            {
+                EndFullFlightAirborne("AP1 or airborne state changed during the telemetry gap. Control returned.", abort: true);
+                return;
+            }
+        }
         flight.LastFrame = now;
         flight.Sensors = data;
         if (now - flight.LastControl < TimeSpan.FromMilliseconds(50)) return;
@@ -502,7 +516,11 @@ internal sealed partial class CopilotService
             else if (flight.Stage == DepartureStage.InitialClimb)
                 FlyInitialClimb(flight, data, now);
             else
+            {
                 MonitorManagedAutopilot(flight, data, now);
+                if (_fullFlightAirborne == flight && flight.DescentStarted)
+                    TrackArrivalHeading(flight, data, now);
+            }
         }
         catch (COMException ex)
         {

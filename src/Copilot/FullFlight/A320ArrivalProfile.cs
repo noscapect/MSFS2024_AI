@@ -10,6 +10,9 @@ internal sealed class A320ArrivalProfile
     {
         public double Distance => Math.Sqrt(Along * Along + Cross * Cross);
         public bool Inbound => Along > 0 && Math.Abs(Cross) <= Math.Max(0.7, Along * 0.6);
+        public bool CanGuide(double courseError, bool tracking) =>
+            Inbound && Along <= 25 && courseError <= (tracking ? 95 : 75);
+
         public bool AcceptVector(double heading, double magneticCourse, double levelBy)
         {
             var angle = TaxiPosition.Turn(magneticCourse, heading);
@@ -18,9 +21,14 @@ internal sealed class A320ArrivalProfile
             return Math.Abs(projected) <= 0.6 || (Cross * angle < 0 && projected * Cross <= 0);
         }
 
-        public int InterceptHeading(double magneticCourse, double levelBy)
+        public int InterceptHeading(double magneticCourse, double levelBy, double headingError = 0, double speed = 0)
         {
-            var correction = Math.Atan2(Cross, Math.Max(2, Along - levelBy)) * 180 / Math.PI;
+            // Lead the turn onto final when already closing the centerline.
+            var radians = Math.Min(90, Math.Abs(headingError)) * Math.PI / 180;
+            var radius = Math.Pow(TaxiPosition.Clamp(speed, 0, 300) * 0.514444, 2) / (9.81 * Math.Tan(22 * Math.PI / 180) * 1852);
+            var lead = headingError * Cross < 0 ? radius * (1 - Math.Cos(radians)) : 0;
+            var remaining = Math.Sign(Cross) * Math.Max(0, Math.Abs(Cross) - lead);
+            var correction = Math.Atan2(remaining, Math.Max(2, Along - levelBy)) * 180 / Math.PI;
             return (int)Math.Round(magneticCourse - TaxiPosition.Clamp(correction, -30, 30) + 360) % 360;
         }
 

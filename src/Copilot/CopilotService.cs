@@ -3977,7 +3977,20 @@ internal sealed partial class CopilotService : Form
         if (_fullFlightTaxi is { } taxi && now - (taxi.LastSensor == default ? taxi.Started : taxi.LastSensor) > TimeSpan.FromSeconds(5))
             EndFullFlightTaxi("Live taxi telemetry was interrupted. Control returned.", abort: true);
         if (_fullFlightAirborne is { } flight && now - (flight.LastFrame == default ? flight.Since : flight.LastFrame) > FullFlightTelemetryTimeout)
-            EndFullFlightAirborne("Live A320 flight-control telemetry was interrupted. Control returned.", abort: true);
+        {
+            if (Connection != null && flight.Stage is (DepartureStage.Managed or DepartureStage.Cruise)
+                && flight.Sensors.CanWaitForFrames(now - flight.LastFrame))
+            {
+                if (!flight.WaitingForFrames)
+                {
+                    flight.WaitingForFrames = true;
+                    flight.Status = "Waiting for live A320 telemetry with AP1 engaged.";
+                    AppendDashboardLog($"Full Flight {flight.Stage}: {flight.Status} Last frame {(now - flight.LastFrame).TotalSeconds:F1} seconds ago.");
+                }
+            }
+            else
+                EndFullFlightAirborne("Live A320 flight-control telemetry was interrupted. Control returned.", abort: true);
+        }
         TryExecuteOneShotCommand();
         _automation.Drain(command =>
         {

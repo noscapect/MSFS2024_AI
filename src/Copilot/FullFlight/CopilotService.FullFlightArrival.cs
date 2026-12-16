@@ -179,7 +179,7 @@ internal sealed partial class CopilotService
         {
             var capture = A320ArrivalProfile.CaptureDistance(elevation, fix);
             var levelBy = capture + 4;
-            if (final.Inbound && courseError <= 60 && final.Along <= 25 && final.Along > 0)
+            if (final.CanGuide(courseError, flight.UsingFinalHeading))
             {
                 planned = true;
                 if (final.Missed(data.Altitude, fix, capture, data.LocalizerCaptured != 0, data.GlideSlopeCaptured != 0)
@@ -188,7 +188,8 @@ internal sealed partial class CopilotService
                     BeginFullFlightGoAround(flight, $"Missed ILS {flight.Plan.DestinationRunway} intercept at {final.Along:F1} NM, {data.Altitude:F0} ft, lateral error {final.Cross:F1} NM.", now);
                     return false;
                 }
-                var desired = final.InterceptHeading(ils.Course, levelBy);
+                var desired = final.InterceptHeading(ils.Course, levelBy,
+                    TaxiPosition.Turn(ils.Course, data.MagneticHeading), data.GroundSpeed);
                 if (heading.HasValue && !final.AcceptVector(heading.Value, ils.Course, levelBy))
                     heading = null;
                 if (final.Along >= capture && (!heading.HasValue || conflict)
@@ -214,15 +215,43 @@ internal sealed partial class CopilotService
             else flight.VectorDivergingSince = default;
         }
         flight.UsingFinalHeading = planned && heading.HasValue && data.LocalizerCaptured == 0;
-        if (heading is int demand && data.LocalizerCaptured == 0 && data.GlideSlopeCaptured == 0
-            && now - flight.LastArrivalVector >= TimeSpan.FromSeconds(2)
-            && (data.ManagedHeading || Math.Abs(TaxiPosition.Turn(data.SelectedHeading, demand)) > 1))
+        if (data.LocalizerCaptured != 0 || data.GlideSlopeCaptured != 0) heading = null;
+        if (heading.HasValue && !flight.ArrivalHeading.HasValue)
+        {
+            flight.HeadingRequested = now;
+            flight.NextHeadingReport = default;
+        }
+        flight.ArrivalHeading = heading;
+        return planned;
+    }
+
+    private void TrackArrivalHeading(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
+    {
+        if (flight.ArrivalHeading is not int demand || !data.Ap1Engaged || data.OnGround != 0
+            || data.LocalizerCaptured != 0 || data.GlideSlopeCaptured != 0 || flight.LandingGuidanceVerified) return;
+        var error = TaxiPosition.Turn(data.SelectedHeading, demand);
+        var actual = Math.Abs(TaxiPosition.Turn(data.MagneticHeading, demand));
+        var managed = data.ManagedHeadingDot == 1;
+        if (now >= flight.NextHeadingReport)
+        {
+            flight.NextHeadingReport = now.AddSeconds(10);
+            AppLog.Write($"Full Flight arrival HDG target {demand}, selected {data.SelectedHeading:F0}, actual {data.MagneticHeading:F0}, managed {managed}, bank {data.Bank:F1}.");
+        }
+        if (now >= flight.NextHeadingPull && (managed || actual > 12 && Math.Abs(error) <= 2
+            && Math.Abs(data.Bank) < 3 && now - flight.HeadingRequested > TimeSpan.FromSeconds(5)))
+        {
+            flight.NextHeadingPull = now.AddSeconds(5);
+            SendA320FlightCommand("1 (>L:INI_FCU_SELECTED_HEADING_BUTTON)");
+        }
+        if (Math.Abs(error) <= 1 || now < flight.NextHeadingDial) return;
+        flight.NextHeadingDial = now.AddMilliseconds(120);
+        if (now - flight.LastArrivalVector >= TimeSpan.FromSeconds(3))
         {
             flight.LastArrivalVector = now;
-            if (data.ManagedHeading) SendA320FlightCommand("1 (>L:INI_FCU_SELECTED_HEADING_BUTTON)");
             SendA320FlightCommand($"{demand} (>K:HEADING_BUG_SET)");
         }
-        return planned;
+        else if (now - flight.LastArrivalVector >= TimeSpan.FromMilliseconds(350))
+            SendA320FlightCommand(error > 0 ? "1 (>L:INI_HEADING_DIAL_UP_COMMAND)" : "1 (>L:INI_HEADING_DIAL_DN_COMMAND)");
     }
 
     private void AdvanceFullFlightRadioTuning(FullFlightAirborne flight, A320TabletLoading.ArrivalIls ils, DateTime now)

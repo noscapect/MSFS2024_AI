@@ -78,6 +78,37 @@ public sealed class A320ArrivalProfileTests
     }
 
     [TestMethod]
+    public void FrameGraceRequiresAirborneApAndEndsBeforeFinal()
+    {
+        var data = new A320FlightSensors { Ap1Light = 1, Agl = 9800 };
+        var delay = TimeSpan.FromSeconds(9);
+        Assert.IsTrue(data.CanWaitForFrames(delay));
+        Assert.IsFalse(data.CanWaitForFrames(TimeSpan.FromSeconds(30)));
+        data.Ap1Light = 0;
+        Assert.IsFalse(data.CanWaitForFrames(delay));
+        data.Ap1Light = 1;
+        data.GlideSlopeCaptured = 1;
+        Assert.IsFalse(data.CanWaitForFrames(delay));
+        data.GlideSlopeCaptured = 0;
+        data.Agl = 1500;
+        Assert.IsFalse(data.CanWaitForFrames(delay));
+    }
+
+    [TestMethod]
+    public void LeadsTheTurnFrom122Onto181AndCorrectsAnOvershoot()
+    {
+        var inbound = new A320ArrivalProfile.Final(12, 0.6, 183);
+        Assert.IsTrue(inbound.CanGuide(59, false));
+        Assert.IsFalse(inbound.CanGuide(150, false));
+        Assert.AreEqual(181, inbound.InterceptHeading(181, 10, -59, 224));
+        var crossed = new A320ArrivalProfile.Final(11, -1.5, 183);
+        Assert.IsTrue(crossed.CanGuide(59, true));
+        Assert.AreEqual(211, crossed.InterceptHeading(181, 10, -59, 224));
+        Assert.IsFalse(crossed.AcceptVector(122, 181, 10));
+        Assert.IsFalse(new A320ArrivalProfile.Final(-1, 0, 183).CanGuide(0, true));
+    }
+
+    [TestMethod]
     public void ReleasesDescentDragBeforeCapture()
     {
         var data = new A320FlightSensors { Ap1Light = 1, Altitude = 9000, Agl = 8900, Ias = 260, SelectedAltitude = 5000 };

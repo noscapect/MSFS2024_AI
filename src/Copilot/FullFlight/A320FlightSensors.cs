@@ -24,6 +24,10 @@ internal struct A320FlightSensors
         && LeftSlat is >= 0 and <= 0.02 && RightSlat is >= 0 and <= 0.02
         && LeftFlap is >= 0 and <= 0.02 && RightFlap is >= 0 and <= 0.02;
     public bool Idle => Throttle1 is >= -2 and <= 5 && Throttle2 is >= -2 and <= 5;
+    public bool CanWaitForFrames(TimeSpan age) =>
+        Ap1Engaged && OnGround == 0 && Agl > 2500 && GlideSlopeCaptured == 0
+        && age < TimeSpan.FromSeconds(30);
+
     public bool Ap1Engaged => Ap1Light == 1;
     public bool ApproachArmed => ApproachHold != 0 || ApproachArm != 0;
     public bool IlsCaptured => LocalizerCaptured != 0 && GlideSlopeCaptured != 0;

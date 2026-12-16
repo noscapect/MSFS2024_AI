@@ -414,6 +414,7 @@ internal sealed partial class CopilotService
             AppendDashboardLog("Full Flight restored AP1 and returned the flight axes to neutral.");
         }
         flight.CruiseHeading = data.Heading;
+        if (flight.DescentStarted && (flight.UsingFinalHeading || data.ApproachArmed || data.LocalizerCaptured != 0)) return;
         if (flight.Plan.DestinationIcao == "EHAM" && !Volatile.Read(ref flight.SchipholVorCleared)
             && (string.Equals(data.NextWaypoint?.Trim(), "SPL", StringComparison.OrdinalIgnoreCase)
                 || flight.GuardingSchipholVor && string.IsNullOrWhiteSpace(data.NextWaypoint)))

@@ -34,7 +34,8 @@ internal sealed class A320ArrivalProfile
 
         public bool Missed(double altitude, int target, double captureNm, bool loc, bool gs) =>
             !gs && Inbound && Along <= captureNm + 0.5 &&
-            (altitude > target + 500 || !loc && Math.Abs(Cross) > 1.5);
+            (altitude > target + 500 || !loc && Math.Abs(Cross) > 1.5
+             || Along < captureNm - 0.6 && altitude > target + (Along - captureNm) * 318 + 200);
     }
 
     private readonly double? _lat, _lon;
@@ -80,6 +81,15 @@ internal sealed class A320ArrivalProfile
             delta.Dot(TaxiPosition.Direction(course + 90)), course);
     }
 
+    // Until the aircraft is inbound, distance to the threshold alone omits
+    // the downwind and base legs. Estimate via the final intercept instead.
+    internal static double ArrivalDistance(Final final, double levelBy, double courseError)
+    {
+        if (final.Inbound && courseError <= 75) return final.Distance;
+        var along = final.Along - levelBy;
+        return levelBy + Math.Sqrt(along * along + final.Cross * final.Cross);
+    }
+
     public static double CaptureDistance(int elevation, int target) => (target - elevation - 50) / 318.0;
 
     public bool Update(A320FlightSensors data, A320TabletLoading.ArrivalIls? ils, double? runwayDistance,
@@ -100,6 +110,10 @@ internal sealed class A320ArrivalProfile
         if (fix.HasValue) floor = Math.Max(floor, fix.Value);
         floor = (int)Math.Ceiling(floor / 100.0) * 100;
         var levelBy = elevation.HasValue && fix.HasValue ? CaptureDistance(elevation.Value, fix.Value) + 4 : 11;
+        var inbound = geometry is { } line && ils != null && line.Inbound
+            && Math.Abs(TaxiPosition.Turn(data.MagneticHeading, ils.Course)) <= 75;
+        if (geometry is { } runway && ils != null)
+            nm = ArrivalDistance(runway, levelBy, Math.Abs(TaxiPosition.Turn(data.MagneticHeading, ils.Course)));
         var path = floor + Math.Max(0, nm - levelBy - 3) * 280;
         var tod = TopOfDescent ?? 0;
         var start = Math.Max(tod, levelBy + 3 + Math.Max(0, data.Altitude - floor) / 280);
@@ -116,12 +130,25 @@ internal sealed class A320ArrivalProfile
             path = Math.Min(path, next.Value + remaining * 300);
             break;
         }
-        HeightError = data.Altitude - path;
+        HeightError = inbound ? data.Altitude - path : 0;
         // Without another descent fix, use intermediate FCU steps instead
         // of selecting the terminal altitude at the top of descent.
         var envelope = Math.Ceiling((path - 1500) / 1000) * 1000;
         var aim = Math.Max(floor, Math.Min(next ?? 43000, envelope));
-        if (next == null && nm <= levelBy + 12) aim = floor;
+        if (!inbound)
+        {
+            // A managed DES selection is a lower limit. The FMGS determines
+            // when to leave each STAR constraint, including level segments.
+            // Never use the radial envelope to force an off-axis terminal descent.
+            if (next.HasValue && (data.ManagedHeading || next.Value >= 10000)) aim = next.Value;
+            else if (data.ManagedHeading && elevation is int field && fix is int faf
+                && faf - field is >= 1200 and <= 6000 && geometry.HasValue)
+                // Leave room to descend along the base leg. Reserve the FAF
+                // itself for the inbound intercept logic.
+                aim = Math.Max(floor, Math.Ceiling((faf + 250 * Math.Max(0, nm - levelBy)) / 500) * 500);
+            else aim = Math.Max(10000, Math.Max(floor, envelope));
+        }
+        else if (next == null && nm <= levelBy + 12) aim = floor;
         if (aim >= data.Altitude - 300 && Target == 0) return false;
         if (aim < data.Altitude - 300 && (Target == 0 || aim < Target - 50))
             Target = (int)Math.Ceiling(aim / 100.0) * 100;

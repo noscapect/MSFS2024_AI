@@ -126,11 +126,14 @@ internal sealed partial class CopilotService
         if (!aboveBeam && (final == null || final.Value.Inbound && courseError <= 35)
             && A320AirborneFlows.CanArmIls(receivers.Tuned, receivers.Localizer, canIntercept || landing != null,
                 distance, courseError, data.ApproachArmed, data.IlsCaptured)
-            && !flight.ApproachCommanded)
+            && data.LocalizerCaptured == 0 && data.GlideSlopeCaptured == 0
+            && flight.ApproachAttempts < 3 && now >= flight.NextApproachAttempt)
         {
             flight.ApproachCommanded = true;
+            flight.ApproachAttempts++;
+            flight.NextApproachAttempt = now.AddSeconds(12);
             SendA320FlightCommand("1 (>L:AP7_BUTTON)");
-            AppendDashboardLog($"Full Flight requested APPR for ILS {runway} at {distance:F1} NM.");
+            AppendDashboardLog($"Full Flight requested APPR for ILS {runway} at {distance:F1} NM (attempt {flight.ApproachAttempts}, LOC signal {ilsTuned}, GS signal {signal}).");
         }
         if ((data.ApproachArmed || data.IlsCaptured) && data.Ap2Light == 0 && flight.LastSecondAutopilot == default)
         {
@@ -192,8 +195,8 @@ internal sealed partial class CopilotService
                     TaxiPosition.Turn(ils.Course, data.MagneticHeading), data.GroundSpeed);
                 if (heading.HasValue && !final.AcceptVector(heading.Value, ils.Course, levelBy))
                     heading = null;
-                if (final.Along >= capture && (!heading.HasValue || conflict)
-                    && (flight.UsingFinalHeading || Math.Abs(final.Cross) > 0.35 || courseError > 10))
+                if ((!heading.HasValue || conflict)
+                    && (flight.UsingFinalHeading || final.Along <= capture || Math.Abs(final.Cross) > 0.35 || courseError > 10))
                     heading = desired;
             }
             if (vector != null && !planned && final.Distance <= 45)

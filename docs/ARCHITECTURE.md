@@ -294,7 +294,12 @@ altitude, frequency and front course from simulator facilities. It rounds
 frequency to the channel and checks NAV1 through NAV4. Frequency and signal
 must match on the same receiver, allowing independent VOR autotuning.
 Full Flight compares ATC targets with SimBrief descent fixes and a distance
-profile based on groundspeed and destination elevation. If the imported
+profile based on groundspeed and destination elevation. On downwind it
+estimates remaining distance via the final intercept. The FCU altitude is
+a managed descent limit. The aircraft FMGS flies the loaded constraints.
+Level segments do not trigger open descent. Full Flight reserves open
+descent for a selected-heading ILS intercept. This does not independently
+validate the loaded procedure against charts or local minima. If the imported
 navlog lacks descent coordinates, it can read the aircraft XML for the same
 A20N release, origin and destination. Lower ATC targets remain useful during
 descent. Explicit approach altitude restrictions override the profile.

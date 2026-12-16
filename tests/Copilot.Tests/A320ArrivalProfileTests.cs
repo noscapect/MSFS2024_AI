@@ -48,6 +48,10 @@ public sealed class A320ArrivalProfileTests
             Assert.IsTrue(final.AcceptVector(final.InterceptHeading(0, 10), 0, 10));
         }
         var near = new A320ArrivalProfile.Final(6, 0, 0);
+        var past = new A320ArrivalProfile.Final(5.3, 0.15, 183);
+        Assert.IsTrue(past.Missed(2003, 2000, 6.1, true, false));
+        Assert.IsFalse(past.Missed(1750, 2000, 6.1, true, false));
+        Assert.IsFalse(past.Missed(2003, 2000, 6.1, true, true));
         Assert.IsTrue(near.Missed(4000, 2000, 6, true, false));
         Assert.IsFalse(near.Missed(2000, 2000, 6, true, true));
     }
@@ -106,6 +110,25 @@ public sealed class A320ArrivalProfileTests
         Assert.AreEqual(211, crossed.InterceptHeading(181, 10, -59, 224));
         Assert.IsFalse(crossed.AcceptVector(122, 181, 10));
         Assert.IsFalse(new A320ArrivalProfile.Final(-1, 0, 183).CanGuide(0, true));
+    }
+
+    [TestMethod]
+    public void DownwindDistanceDoesNotForceTerminalDescent()
+    {
+        var ils = new A320TabletLoading.ArrivalIls(110100000, 180, 7, 2000, 0, 0, 180, 0);
+        var data = new A320FlightSensors { Latitude = 5d / 60, Longitude = -11d / 60,
+            MagneticHeading = 19, Ap1Light = 1, ManagedHeadingDot = 1, ManagedHeadingDashed = 1,
+            GroundSpeed = 230, Altitude = 10000 };
+        var profile = new A320ArrivalProfile(new ImportedFlightPlan());
+        Assert.IsTrue(profile.Update(data, ils, null, false, true));
+        Assert.IsTrue(profile.Distance < 13);
+        Assert.IsTrue(profile.Target >= 5000 && profile.Target < 10000);
+        Assert.AreEqual(0d, profile.HeightError);
+        Assert.AreEqual(15000, profile.Resolve(15000, true));
+        data.ManagedHeadingDot = 0;
+        var vector = new A320ArrivalProfile(new ImportedFlightPlan());
+        Assert.IsFalse(vector.Update(data, ils, null, false, true));
+        Assert.AreEqual(0, vector.Target);
     }
 
     [TestMethod]

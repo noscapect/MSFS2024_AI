@@ -72,6 +72,8 @@ internal sealed partial class CopilotService
         public DateTime NextLsCommand, NextRadioFallback;
         public DateTime NextIlsLookup, NextIlsTune, LastApproachSpeed, LastArrivalVector, LastSecondAutopilot;
         public int LastArrivalSpeedTarget;
+        public DateTime NextApproachAttempt;
+        public int ApproachAttempts;
         public bool LandingGuidanceVerified, TouchdownVerified, ApproachCommanded, ArrivalRadioVerified;
         public double GoAroundStartAltitude;
         public bool GoAroundClimbVerified;

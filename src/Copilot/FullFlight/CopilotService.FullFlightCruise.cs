@@ -48,7 +48,7 @@ internal sealed partial class CopilotService
         if (!data.Ap1Engaged) return;
 
         SetFullFlightAntiIce(flight, now);
-        if (flight.Stage == DepartureStage.Managed && !state.FullFlightFlapsClean && !state.GearHandleDown
+        if (!flight.DescentStarted && flight.Stage == DepartureStage.Managed && !state.FullFlightFlapsClean && !state.GearHandleDown
             && state.FlapsAtDetent(1) && data.Agl >= 1500 && data.VerticalSpeed >= -50
             && A320ClimbSpeed.CanRetract(data.Ias, flight.V2, data.FlapLimit)
             && now - flight.LastFlapsCommand >= TimeSpan.FromSeconds(8))
@@ -84,7 +84,11 @@ internal sealed partial class CopilotService
         {
             flight.NextDescentCheck = now.AddSeconds(12);
             if (Math.Abs(data.SelectedAltitude - cleared) <= 50)
-                SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_PULL_COMMAND)");
+            {
+                // A managed STAR may deliberately level off above the FCU limit.
+                if (OpenDescentAllowed(flight))
+                    SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_PULL_COMMAND)");
+            }
             else
             {
                 flight.PendingAltitude = cleared;
@@ -313,6 +317,10 @@ internal sealed partial class CopilotService
         else SendA320FlightCommand("1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)");
     }
 
+    private static bool OpenDescentAllowed(FullFlightAirborne flight) =>
+        flight.InterceptAltitude > 0 && !flight.Sensors.ManagedHeading
+        && Volatile.Read(ref flight.ApproachClearance)?.AltitudeRestricted != true;
+
     private static int EffectiveAltitude(FullFlightAirborne flight, A320TabletLoading.AltitudeClearance? clearance) =>
         clearance == null ? 0 : flight.Profile.Resolve(clearance.Feet,
                 Volatile.Read(ref flight.ApproachClearance)?.AltitudeRestricted == true, flight.InterceptAltitude);
@@ -349,7 +357,7 @@ internal sealed partial class CopilotService
             if (_fullFlightAirborne != flight || flight.Stage is DepartureStage.Stopping or DepartureStage.GoAround) return;
             if (flight.Sensors.GlideSlopeCaptured == 0 && !flight.LandingGuidanceVerified
                 && EffectiveAltitude(flight, Volatile.Read(ref flight.ClearedAltitude)) == altitude)
-                SendA320FlightCommand((flight.DescentStarted || Volatile.Read(ref flight.ClearedAltitude)?.Descent == true) && altitude < flight.Sensors.Altitude - 250
+                SendA320FlightCommand(OpenDescentAllowed(flight) && altitude < flight.Sensors.Altitude - 250
                     ? "1 (>L:INI_FCU_ALTITUDE_PULL_COMMAND)" : "1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)");
             flight.AppliedAltitude = altitude;
             flight.AltitudeSetBy = DateTime.UtcNow.AddSeconds(35);

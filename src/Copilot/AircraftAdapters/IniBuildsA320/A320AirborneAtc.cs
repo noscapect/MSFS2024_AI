@@ -30,6 +30,15 @@ internal sealed partial class A320TabletLoading
             + runway.Groups[2].Value.ToUpperInvariant().Substring(0, Math.Min(1, runway.Groups[2].Length));
     }
 
+    // null means no speed instruction, zero explicitly releases the limit.
+    internal static int? ReadSpeedLimit(string text)
+    {
+        if (Regex.IsMatch(text, @"\b(?:expect|unable|negative|do not)\b", RegexOptions.IgnoreCase)) return null;
+        if (Regex.IsMatch(text, @"\b(?:resume (?:own |normal |published )?speed|(?:cancel |no )speed restrictions?|speed restrictions? (?:cancelled|canceled|lifted))\b", RegexOptions.IgnoreCase)) return 0;
+        var match = Regex.Match(text, @"\b(?:keep|maintain|reduce|limit)?\s*(?:your\s+)?speed\s+(?:at or below|not above|no more than|to|below|maximum)\s+(\d{2,3})\s*(?:knots?|kts?)\b", RegexOptions.IgnoreCase);
+        return match.Success && int.TryParse(match.Groups[1].Value, out var speed) && speed is >= 120 and <= 350 ? speed : null;
+    }
+
     internal static int? ReadClimbAltitude(string message) =>
         ReadAltitude(message, @"(?:climb(?:\s+and\s+maintain|\s+to)?|maintain)");
 
@@ -137,13 +146,14 @@ internal sealed partial class A320TabletLoading
 
     internal async Task MonitorAirborneAtcAsync(TakeoffAuthority authority, Action<AltitudeClearance> altitudeCleared,
         Action<string> instructionUnsupported, CancellationToken token, Action? schipholVorCleared = null,
-        Action<int>? arrivalQnhReported = null, Action<ArrivalClearance>? arrivalCleared = null, bool resume = false)
+        Action<int>? arrivalQnhReported = null, Action<ArrivalClearance>? arrivalCleared = null, bool resume = false, bool resumingDescent = false, Action<int>? speedLimit = null)
     {
         var serializer = CreateSerializer();
         DebuggerPage? page = null;
         var own = AtcCallsignPattern(authority.Identity);
         var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var latestClearance = authority.InitialAltitude;
+        var logged = new HashSet<string>(StringComparer.Ordinal);
         var acknowledgedArrivals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? lastAction = null;
         var reconnecting = false;
@@ -162,20 +172,22 @@ internal sealed partial class A320TabletLoading
                     AppLog.Write("Full Flight restored departure ATC monitoring.");
                     reconnecting = false;
                 }
-                var messages = snapshot.history.Where(item => !item.outgoing && own.IsMatch(item.text))
-                    .Select(item => item.text).ToArray();
+                foreach (var item in snapshot.history.Where(item => own.IsMatch(item.text) && logged.Add(item.EventKey)))
+                    AppLog.Write($"Full Flight radio #{item.sequence} {(item.outgoing ? "pilot" : "ATC")}: {item.text.Trim()}");
+                var orders = snapshot.history.Where(item => !item.outgoing && own.IsMatch(item.text)).ToArray();
+                var messages = orders.Select(item => item.text).ToArray();
                 // MSFS virtualizes the transcript and may leave only its own
                 // radio readback visible after an approach or landing exchange.
                 foreach (var readback in snapshot.history.Where(item => item.outgoing && own.IsMatch(item.text)))
                     if (ReadArrivalClearance(readback.text, arrivalStarted: false) is { } acknowledged
-                        && acknowledgedArrivals.Add(readback.text))
+                        && acknowledgedArrivals.Add(readback.EventKey))
                     {
                         arrivalStarted = true;
                         arrivalCleared?.Invoke(acknowledged);
                         AppLog.Write($"Full Flight verified built-in ATC arrival readback: {readback.text}");
                     }
                 var lastTakeoff = Array.FindLastIndex(messages, line => ReadTakeoffRunway(line) == authority.Runway);
-                if (lastTakeoff >= 0) previous.UnionWith(messages.Take(lastTakeoff + 1));
+                if (lastTakeoff >= 0) previous.UnionWith(orders.Take(lastTakeoff + 1).Select(item => item.EventKey));
                 if (resume)
                 {
                     foreach (var line in messages.Skip(lastTakeoff + 1))
@@ -185,7 +197,8 @@ internal sealed partial class A320TabletLoading
                         if (arrivalStarted && ReadArrivalQnh(line) is int qnh) arrivalQnhReported?.Invoke(qnh);
                         if (ReadArrivalClearance(line, arrivalStarted) is { } arrival) arrivalCleared?.Invoke(arrival);
                     }
-                    if (lastTakeoff >= 0)
+                    // The simulator retains only a rolling history. Takeoff can already be absent.
+                    if (messages.Length != 0)
                     {
                         foreach (var line in messages.Skip(lastTakeoff + 1).Reverse())
                         {
@@ -193,18 +206,32 @@ internal sealed partial class A320TabletLoading
                             var descent = ReadArrivalAltitude(line, latestClearance);
                             var altitude = descent ?? ReadClimbAltitude(line);
                             if (!altitude.HasValue) continue;
+                            if (resumingDescent && altitude.Value > latestClearance) break;
                             latestClearance = altitude.Value;
+                            AppLog.Write($"Full Flight restored ATC {latestClearance} ft from {line}");
                             altitudeCleared(new AltitudeClearance(latestClearance, Descent: descent.HasValue));
                             break;
                         }
                     }
-                    previous.UnionWith(messages);
+                    foreach (var order in orders.Skip(lastTakeoff + 1).Reverse())
+                        if (ReadSpeedLimit(order.text) is int cap)
+                        {
+                            speedLimit?.Invoke(cap);
+                            AppLog.Write($"Full Flight restored ATC speed limit {cap} kt from {order.text}");
+                            break;
+                        }
+                    previous.UnionWith(orders.Select(item => item.EventKey));
                     resume = false;
                 }
-                foreach (var line in messages.Skip(lastTakeoff + 1).Where(line => previous.Add(line)))
+                foreach (var line in orders.Skip(lastTakeoff + 1).Where(item => previous.Add(item.EventKey)).Select(item => item.text))
                 {
                     if (ParseInitialIfrAltitude(line).HasValue) continue;
                     lastAction = null;
+                    if (ReadSpeedLimit(line) is int limit)
+                    {
+                        speedLimit?.Invoke(limit);
+                        AppLog.Write($"Full Flight ATC speed limit {limit} kt: {line}");
+                    }
                     var descentAltitude = ReadArrivalAltitude(line, latestClearance);
                     arrivalStarted |= descentAltitude.HasValue || IsApproachClearance(line);
                     if (arrivalStarted && ClearsSchipholVor(line)) schipholVorCleared?.Invoke();
@@ -218,6 +245,7 @@ internal sealed partial class A320TabletLoading
                     }
                     if (descentAltitude is int descent)
                     {
+                        AppLog.Write($"Full Flight ATC descent {latestClearance} -> {descent} ft: {line}");
                         latestClearance = descent;
                         altitudeCleared(new AltitudeClearance(descent, Descent: true));
                     }
@@ -228,6 +256,7 @@ internal sealed partial class A320TabletLoading
                     }
                     else if (ReadClimbAltitude(line) is int cleared && cleared > latestClearance)
                     {
+                        AppLog.Write($"Full Flight ATC climb {latestClearance} -> {cleared} ft: {line}");
                         latestClearance = cleared;
                         altitudeCleared(new AltitudeClearance(cleared));
                     }

@@ -117,17 +117,18 @@ independently of the numeric target. Both indicators read 1 during a parked
 aircraft observation. A missing dot for two seconds triggers the managed
 push. A temporary numeric preview with the dot still on does not.
 
-The A/THR toggle uses `AP8_BUTTON`. Monitor `AUTOTHROTTLE ACTIVE` and
-`AUTOPILOT THROTTLE ARM` separately. After seeing either asserted in flight,
-require both off continuously for one second with CLB set before requesting
-re-engagement. Recheck telemetry before any retry and space attempts by
-at least ten seconds. Armed alone does not confirm active thrust regulation.
-A separate level-flight check limits excessive thrust while airspeed rises
-above the managed target. This leaves the FCU speed target unchanged.
+Use AIRLINER_FCU_SEL_ATHR (999117852875246051). Check INI_AT_ON and
+INI_ATHR_LIGHT alongside the generic active and armed signals. Both native
+indicators were on while both generic signals were zero in flight. Any on
+signal inhibits the toggle. With CLB set, allow a single initial attempt
+after four seconds of consistent off readings with AP1 and speed guidance.
+After observed engagement, wait one second after loss and space retries by
+at least ten seconds. Actual engagement after a pulse needs live validation.
 
-Live verification pending for airborne signal transitions, recovery pulses
-and the backup thrust reduction. The parked aircraft returned zero for
-both autothrottle signals.
+Full Flight records simulator radio message numbers and text for the flight.
+A repeated clearance with a new number is processed again. An explicit
+ATC speed ceiling can temporarily override managed speed and applies to
+approach targets as well. A lower approach target still wins.
 
 ### Full Flight A320neo V2 descent and ILS
 
@@ -143,3 +144,11 @@ Full Flight uses the A320 input events AIRLINER_FCU_SEL_APPR
 (1610378833731472627) and AIRLINER_FCU_SEL_AP2 (355349140643692449).
 Verify in MSFS that the FCU arms APPR and the aircraft captures LOC and
 G/S. Reception of both signals alone does not demonstrate capture.
+
+On the EHAM 18R approach, INI_AP1_ON and INI_AP2_ON were both 1 and
+NAV3 CDI/GSI were near zero while generic approach indications were off.
+When generic flags are absent, estimate beam tracking from sustained
+deviations on one correctly tuned NAV3 or NAV4 receiver, runway geometry,
+native autopilot status and descent rate relative to groundspeed. This is
+an inference, not a direct read of the flight mode annunciator. Landing
+still requires both autopilots, configuration and matching ATC clearance.

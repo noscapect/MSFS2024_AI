@@ -19,6 +19,7 @@ internal sealed partial class CopilotService
         public readonly ImportedFlightPlan Plan = plan;
         public readonly A320ArrivalProfile Profile = new(plan);
         public readonly A320SpeedSupervisor SpeedSupervisor = new();
+        public readonly A320IlsTracking IlsTracking = new();
         public int? ArrivalHeading;
         public DateTime NextHeadingDial, NextHeadingReport, HeadingRequested, NextHeadingPull;
         public bool UsingFinalHeading, DragOwned, DragRetracting, ReportedConflict, ReachedCruise;
@@ -60,7 +61,8 @@ internal sealed partial class CopilotService
         public DateTime LastRollSample;
         public DateTime? LineupPowerSince, ApLostSince, CruiseStableSince;
         public A320TabletLoading.AltitudeClearance? ClearedAltitude;
-        public int AppliedAltitude, PendingAltitude;
+        public int AppliedAltitude, PendingAltitude, AtcSpeedLimit;
+        public bool AtcSpeedSelected;
         public int InterceptAltitude;
         public DateTime NextDescentCheck;
         public bool DescentStarted;
@@ -97,6 +99,21 @@ internal sealed partial class CopilotService
         && !_completedProcedureIds.Contains(A320ProcedureLibrary.TakeoffAndClimb.Id)
         && _procedureSession.ActiveFlightPlan is { } plan
         && FullFlightSession.PlanBlocker(plan, state, now) == null && A320NativeSimBrief.MatchesTabletAirports(state, plan);
+
+    // Opt in for one restart only, tied to the exact saved OFP import.
+    private string? _restartImport = Environment.GetEnvironmentVariable("COPILOT_RESUME_IMPORT_UTC");
+    private readonly DateTime _restartDeadline = DateTime.UtcNow.AddMinutes(2);
+    private int _savedArrivalStep;
+
+    private void TryResumeAirborneRestart(AircraftState state, DateTime now)
+    {
+        if (_restartImport == null || now > _restartDeadline || _fullFlightAirborne != null
+            || _procedureSession.ActiveFlightPlan is not { } plan
+            || plan.ImportedUtc.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) != _restartImport
+            || !CanResumeFullFlightAirborne(state, now) || FullFlightStartBlocker(now) != null) return;
+        _restartImport = null;
+        BeginFullFlightAirborneResume(plan);
+    }
 
     private bool CanResumeFullFlightAirborne(AircraftState state, DateTime now) =>
         state.IsA320NeoV2 && !state.OnGround && state.Engine1Running && state.Engine2Running
@@ -213,14 +230,20 @@ internal sealed partial class CopilotService
                 return;
             }
             flight.AppliedAltitude = (int)Math.Round(data.SelectedAltitude);
-            flight.DescentStarted = data.VerticalSpeed < -300 && data.Altitude - data.SelectedAltitude > 250;
+            flight.DestinationSubmitted = _completedProcedureIds.Contains(A320ProcedureLibrary.DescentPreparation.Id);
+            flight.DescentStarted = flight.DestinationSubmitted || data.VerticalSpeed < -300 && data.Altitude - data.SelectedAltitude > 250;
             flight.CruiseHeading = data.Heading;
             flight.ClimbDetentVerified = data.ClimbDetent;
             flight.V1 = data.V1;
             flight.Vr = data.Vr;
             flight.V2 = data.V2;
             SetDepartureStage(flight, DepartureStage.Managed, "Reconnecting to built-in ATC.", now);
-            if (!_completedProcedureIds.Contains(A320ProcedureLibrary.Cruise.Id))
+            if (flight.DestinationSubmitted)
+            {
+                _procedureRunner.Restore(A320AirborneFlows.ApproachAndLanding, _savedArrivalStep, state);
+                _savedArrivalStep = 0;
+            }
+            else if (!flight.DescentStarted && !_completedProcedureIds.Contains(A320ProcedureLibrary.Cruise.Id))
                 StartProcedure(_completedProcedureIds.Contains(A320ProcedureLibrary.TakeoffAndClimb.Id)
                     ? A320AirborneFlows.Cruise : A320AirborneFlows.TakeoffAndClimb);
             flight.TakeoffCommitted = flight.RotationStarted = true;
@@ -449,7 +472,8 @@ internal sealed partial class CopilotService
                 altitude => Volatile.Write(ref flight.ClearedAltitude, altitude),
                 instruction => Volatile.Write(ref flight.AtcError, $"ATC issued an instruction outside Full Flight's managed departure: {instruction}"),
                 token, flight.Plan.DestinationIcao == "EHAM" ? () => Volatile.Write(ref flight.SchipholVorCleared, true) : null,
-                qnh => Volatile.Write(ref flight.ArrivalAtcQnh, qnh), arrival => ApplyArrivalClearance(flight, arrival));
+                qnh => Volatile.Write(ref flight.ArrivalAtcQnh, qnh), arrival => ApplyArrivalClearance(flight, arrival),
+                speedLimit: speed => Volatile.Write(ref flight.AtcSpeedLimit, speed));
         }
         catch (Exception ex) when (ex is HttpRequestException or WebSocketException or OperationCanceledException or IOException or InvalidOperationException)
         {
@@ -492,6 +516,13 @@ internal sealed partial class CopilotService
             }
         }
         flight.LastFrame = now;
+        if (flight.DescentStarted && flight.Stage == DepartureStage.Managed && flight.ArrivalIls is { } ils)
+        {
+            var rawLoc = data.LocalizerCaptured;
+            var rawGs = data.GlideSlopeCaptured;
+            if (flight.IlsTracking.Update(ref data, ils, now))
+                AppLog.Write($"Full Flight ILS {flight.Plan.DestinationRunway}: native AP1/AP2 {data.Ap1Light}/{data.Ap2Light}, generic LOC/GS {rawLoc}/{rawGs}, NAV3 CDI/GSI {data.Nav3Cdi:F2}/{data.Nav3Gsi:F2}, NAV4 {data.Nav4Cdi:F2}/{data.Nav4Gsi:F2}, tracking LOC/GS {data.LocalizerCaptured}/{data.GlideSlopeCaptured}.");
+        }
         flight.Sensors = data;
         if (now - flight.LastControl < TimeSpan.FromMilliseconds(50)) return;
         flight.LastControl = now;

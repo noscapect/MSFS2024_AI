@@ -31,6 +31,25 @@ public sealed class A320SpeedSupervisorTests
     }
 
     [TestMethod]
+    public void NativeThrustOverridesGenericZerosAndInitialEngagementIsBounded()
+    {
+        var control = new A320SpeedSupervisor();
+        var data = Cruise();
+        data.AutoThrottleActive = 0;
+        data.Ap1Light = 1;
+        var now = DateTime.UtcNow;
+        for (int i = 0; i <= 16; i++)
+            Assert.AreEqual(i == 4 ? Command.EngageThrust : Command.None, control.Update(data, now.AddSeconds(i)));
+        data.NativeAtOn = data.NativeAthrLight = 1;
+        data.SpeedDot = 0;
+        for (int i = 17; i < 22; i++)
+            Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(i), speedRestricted: true));
+        data.NativeAtOn = data.NativeAthrLight = 0;
+        control.Update(data, now.AddSeconds(22), true);
+        Assert.AreEqual(Command.EngageThrust, control.Update(data, now.AddSeconds(23), true));
+    }
+
+    [TestMethod]
     public void DisconnectNeedsKnownSignalClimbDetentAndFreshFrames()
     {
         var control = new A320SpeedSupervisor();

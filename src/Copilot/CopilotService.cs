@@ -3302,6 +3302,7 @@ internal sealed partial class CopilotService : Form
         VerifyPendingProcedure();
         VerifyPendingFireTest();
         TryRestoreProcedureSession();
+        TryResumeAirborneRestart(_state, nowUtc);
         AdvanceFullFlightDeparture(_state);
         AdvanceFullFlightPushback(_state, nowUtc);
         AdvanceFullFlightTaxi(_state, nowUtc);
@@ -6463,6 +6464,8 @@ internal sealed partial class CopilotService : Form
         if (!string.IsNullOrWhiteSpace(_procedureSession.ActiveProcedureId))
         {
             var previousActiveProcedureId = _procedureSession.ActiveProcedureId;
+            if (previousActiveProcedureId == A320ProcedureLibrary.ApproachAndLanding.Id)
+                _savedArrivalStep = _procedureSession.ActiveStepIndex;
             _procedureSession.ActiveProcedureId = null;
             _procedureSession.ActiveStepIndex = 0;
             SaveProcedureSession();

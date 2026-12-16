@@ -79,6 +79,33 @@ public sealed class A320AirborneTests
     }
 
     [TestMethod]
+    public void RepeatedClearanceAtANewTranscriptIndexIsANewInstruction()
+    {
+        var seen = new HashSet<string>();
+        var levels = new List<int>();
+        foreach (var (sequence, text) in new[] {
+            ("10", "Climb and maintain 15,000 ft."), ("11", "Descend and maintain 9300 ft Expect ILS runway 18R approach."),
+            ("12", "Climb and maintain 13,000 ft."), ("12", "Climb and maintain 13,000 ft."),
+            ("13", "Climb and maintain 15,000 ft.") })
+        {
+            var message = new A320TabletLoading.RadioMessage { sequence = sequence, text = text };
+            if (seen.Add(message.EventKey))
+                levels.Add(A320TabletLoading.ReadDescentAltitude(text) ?? A320TabletLoading.ReadClimbAltitude(text) ?? 0);
+        }
+        CollectionAssert.AreEqual(new[] { 15000, 9300, 13000, 15000 }, levels);
+    }
+
+    [TestMethod]
+    public void SpeedCeilingAndReleaseAreDistinctFromTrafficAndFutureInstructions()
+    {
+        Assert.AreEqual(250, A320TabletLoading.ReadSpeedLimit("KLM 1701 , Keep speed not above 250 knots."));
+        Assert.AreEqual(210, A320TabletLoading.ReadSpeedLimit("Reduce speed to 210 knots."));
+        Assert.AreEqual(0, A320TabletLoading.ReadSpeedLimit("Resume normal speed."));
+        Assert.IsNull(A320TabletLoading.ReadSpeedLimit("Expect speed to 220 knots."));
+        Assert.IsNull(A320TabletLoading.ReadSpeedLimit("Traffic passing 250 knots."));
+    }
+
+    [TestMethod]
     public void DestinationRequiresPerfSubmissionEvenWhenIlsIsReady()
     {
         var step = A320AirborneFlows.DescentPreparation.Steps.Single(s => s.Id == "captain-destination-data");

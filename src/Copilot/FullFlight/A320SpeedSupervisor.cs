@@ -1,22 +1,22 @@
 namespace Msfs2024Ai.Copilot.FullFlight;
 
 // Per-flight controller. The managed-speed push is directional. A/THR is
-// a toggle, so an unobserved, permanently zero signal cannot authorize it.
+// a toggle. Require stable CLB and agreement across native and generic signals.
 internal sealed class A320SpeedSupervisor
 {
     internal enum Action { None, ManagedSpeed, EngageThrust }
     private DateTime _last, _nextSpeed, _nextThrust, _sample;
     private DateTime? _selectedSince, _offSince;
-    private bool _seenThrust, _managed, _active, _armed;
+    private bool _seenThrust, _managed, _active, _armed, _initialAttempt;
     private double _sampleSpeed;
     public bool Limiting { get; private set; }
     public bool Report { get; private set; }
 
-    internal Action Update(A320FlightSensors data, DateTime now)
+    internal Action Update(A320FlightSensors data, DateTime now, bool speedRestricted = false)
     {
         var managed = data.SpeedDot == 1 && data.SpeedDashed == 1;
-        var active = data.AutoThrottleActive == 1;
-        var armed = data.AutoThrottleArmed == 1;
+        var active = data.NativeAtOn == 1 || data.AutoThrottleActive == 1;
+        var armed = data.NativeAthrLight == 1 || data.AutoThrottleArmed == 1;
         var gap = now - _last > TimeSpan.FromSeconds(2);
         Report = gap || managed != _managed || active != _active || armed != _armed;
         _managed = managed;
@@ -36,7 +36,7 @@ internal sealed class A320SpeedSupervisor
         }
         _seenThrust |= active || armed;
         var stable = data.Agl >= 1500 && data.FlapsClean && Math.Abs(data.VerticalSpeed) < 600;
-        var limit = managed && data.SelectedSpeed is >= 220 and <= 340
+        var limit = (managed || speedRestricted) && data.SelectedSpeed is >= 220 and <= 340
             ? Math.Min(335, data.SelectedSpeed + 15) : 335;
         var previous = Limiting;
         if (!stable || data.Ias < limit - 10) Limiting = false;
@@ -49,16 +49,18 @@ internal sealed class A320SpeedSupervisor
             _sampleSpeed = data.Ias;
         }
         Report |= previous != Limiting;
-        if (data.SpeedDot != 0 || data.Agl < 400) _selectedSince = null;
+        if (speedRestricted || data.SpeedDot != 0 || data.Agl < 400) _selectedSince = null;
         else _selectedSince ??= now;
 
-        if (data.AutoThrottleActive != 0 || data.AutoThrottleArmed != 0 || !_seenThrust
+        if (data.NativeAtOn != 0 || data.NativeAthrLight != 0 || data.AutoThrottleActive != 0 || data.AutoThrottleArmed != 0
+            || (!_seenThrust && (_initialAttempt || !data.Ap1Engaged || (!managed && !speedRestricted)))
             || !data.ClimbDetent || data.Agl < 1000 || Limiting)
             _offSince = null;
         else _offSince ??= now;
 
-        if (_offSince is DateTime off && now - off >= TimeSpan.FromSeconds(1) && now >= _nextThrust)
+        if (_offSince is DateTime off && now - off >= TimeSpan.FromSeconds(_seenThrust ? 1 : 4) && now >= _nextThrust)
         {
+            _initialAttempt = true;
             _nextThrust = now.AddSeconds(10);
             _nextSpeed = now.AddSeconds(1);
             return Action.EngageThrust;

@@ -369,7 +369,8 @@ internal sealed partial class A320TabletLoading
         const atc = element && element.manipulator;
         const history = atc && atc.m_mapChatMessage;
         const messages = history && typeof history.values === "function"
-            ? Array.from(history.values()).filter(item => !item.translated
+            ? Array.from(history.entries()).map(pair => ({sequence: String(pair[0]), translated: pair[1].translated,
+                messageContent: pair[1].messageContent, outgoing: pair[1].outgoing})).filter(item => !item.translated
                 && typeof item.messageContent === "string" && item.messageContent.length < 400) : [];
         const choices = atc && Array.isArray(atc.m_arrCurrentOptions)
             ? atc.m_arrCurrentOptions.filter(option => option.enabled && typeof option.content === "string")
@@ -378,7 +379,7 @@ internal sealed partial class A320TabletLoading
             const aliases = identity.toUpperCase().split("|").filter(Boolean);
             return JSON.stringify({ choices, history: messages
                 .filter(item => aliases.some(alias => item.messageContent.toUpperCase().includes(alias)))
-                .slice(-30).map(item => ({text: item.messageContent, outgoing: item.outgoing === true})) });
+                .slice(-30).map(item => ({sequence: item.sequence, text: item.messageContent, outgoing: item.outgoing === true})) });
         }
         return JSON.stringify({
             choices,
@@ -458,5 +459,7 @@ internal sealed partial class A320TabletLoading
     {
         public string text { get; set; } = "";
         public bool outgoing { get; set; }
+        public string sequence { get; set; } = "";
+        internal string EventKey => $"{sequence}|{outgoing}|{text}";
     }
 }

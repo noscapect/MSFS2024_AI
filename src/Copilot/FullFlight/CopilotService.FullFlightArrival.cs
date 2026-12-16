@@ -151,7 +151,7 @@ internal sealed partial class CopilotService
 
         var height = state.RadioHeightFeet > 0 ? state.RadioHeightFeet : data.Agl;
         var configured = state.GearHandleDown && state.FlapsAtDetent(4) && state.GroundSpoilersArmed;
-        var autoland = ilsTuned && signal && data.IlsCaptured && data.Ap2Light == 1;
+        var autoland = ilsTuned && signal && data.IlsCaptured && data.Ap1Engaged && data.Ap2Light == 1;
         if (autoland && configured && landing?.Runway == runway && courseError <= 15 && !flight.LandingGuidanceVerified)
         {
             flight.LandingGuidanceVerified = true;
@@ -171,6 +171,8 @@ internal sealed partial class CopilotService
         }
 
         flight.Status = flight.LandingGuidanceVerified ? $"Autoland tracking ILS {runway}."
+            : data.IlsCaptured ? $"Tracking ILS {runway} LOC and G/S. Checking autoland requirements."
+            : data.LocalizerCaptured != 0 ? $"Tracking ILS {runway} LOC. Waiting for G/S."
             : !ilsTuned ? (receivers.Tuned ? $"Waiting for ILS {runway} localizer signal." : $"Tuning ILS {runway}.")
             : !canIntercept && landing == null ? $"Following the planned arrival for ILS {runway}."
             : aboveBeam && !flight.ApproachCommanded ? $"Above the ILS {runway} path. Monitoring descent."
@@ -305,9 +307,13 @@ internal sealed partial class CopilotService
 
     private void SetFullFlightArrivalSpeed(FullFlightAirborne flight, A320FlightSensors data, int target, DateTime now)
     {
+        var ceiling = Volatile.Read(ref flight.AtcSpeedLimit);
+        if (ceiling > 0)
+            target = Math.Min(target, ceiling);
         if (flight.LastArrivalSpeedTarget != target)
         {
-            if (flight.LastArrivalSpeedTarget == 0) SendInputEventPulse(3885804188536157629UL);
+            if (data.SpeedDot == 1) SendInputEventPulse(3885804188536157629UL);
+            AppLog.Write($"Full Flight selected speed target {target} kt, ATC ceiling {ceiling} kt, IAS {data.Ias:F0} kt.");
             flight.LastArrivalSpeedTarget = target;
             flight.LastApproachSpeed = now;
             SendFullFlightIndexedTarget(CopilotEvent.FullFlightSetSpeed, (uint)target, 0);

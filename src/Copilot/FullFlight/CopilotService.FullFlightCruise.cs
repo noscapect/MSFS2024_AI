@@ -47,6 +47,21 @@ internal sealed partial class CopilotService
         if (flight.DescentStarted && !flight.TouchdownVerified) ControlDescentDrag(flight, data, state, now);
         if (!data.Ap1Engaged) return;
 
+        var cap = Volatile.Read(ref flight.AtcSpeedLimit);
+        var onApproach = flight.DescentStarted && state.ApproachDistanceToTouchdownNm is >= 0 and <= 30 && data.Agl <= 12000;
+        if (!onApproach && cap > 0 && data.Agl >= 1000 && data.FlapsClean
+            && (flight.AtcSpeedSelected || data.SelectedSpeed > cap || data.Ias > cap))
+        {
+            flight.AtcSpeedSelected = true;
+            var requested = data.SelectedSpeed is >= 120 and <= 350 ? Math.Min(cap, (int)Math.Round(data.SelectedSpeed)) : cap;
+            SetFullFlightArrivalSpeed(flight, data, requested, now);
+        }
+        else if (flight.AtcSpeedSelected && cap == 0 && !onApproach)
+        {
+            flight.AtcSpeedSelected = false;
+            flight.LastArrivalSpeedTarget = 0;
+            SendA320FlightCommand("1 (>L:INI_FCU_MANAGED_SPEED_BUTTON)");
+        }
         SetFullFlightAntiIce(flight, now);
         if (!flight.DescentStarted && flight.Stage == DepartureStage.Managed && !state.FullFlightFlapsClean && !state.GearHandleDown
             && state.FlapsAtDetent(1) && data.Agl >= 1500 && data.VerticalSpeed >= -50
@@ -162,7 +177,8 @@ internal sealed partial class CopilotService
                 schipholVorCleared: flight.Plan.DestinationIcao == "EHAM" ? () => Volatile.Write(ref flight.SchipholVorCleared, true) : null,
                 arrivalQnhReported: qnh => Volatile.Write(ref flight.ArrivalAtcQnh, qnh),
                 arrivalCleared: clearance => ApplyArrivalClearance(flight, clearance),
-                resume: true);
+                resume: true, resumingDescent: flight.DescentStarted,
+                speedLimit: speed => Volatile.Write(ref flight.AtcSpeedLimit, speed));
         }
         catch (Exception ex) when (ex is HttpRequestException or WebSocketException or OperationCanceledException
             or IOException or InvalidOperationException)
@@ -244,13 +260,13 @@ internal sealed partial class CopilotService
     private void SuperviseManagedSpeed(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
     {
         var monitor = flight.SpeedSupervisor;
-        var action = monitor.Update(data, now);
+        var action = monitor.Update(data, now, flight.AtcSpeedSelected);
         if (action == A320SpeedSupervisor.Action.ManagedSpeed)
             SendA320FlightCommand("1 (>L:INI_FCU_MANAGED_SPEED_BUTTON)");
         else if (action == A320SpeedSupervisor.Action.EngageThrust)
-            SendA320FlightCommand("1 (>L:AP8_BUTTON)");
+            SendInputEventPulse(999117852875246051UL); // AIRLINER_FCU_SEL_ATHR
         if (monitor.Report || action != A320SpeedSupervisor.Action.None)
-            AppendDashboardLog($"Full Flight speed: {action}, managed dot/dashes {data.SpeedDot}/{data.SpeedDashed}, A/THR active/armed {data.AutoThrottleActive}/{data.AutoThrottleArmed}, CLB {data.ClimbDetent}, IAS {data.Ias:F0}, target {data.SelectedSpeed:F0}, thrust protection {monitor.Limiting}.");
+            AppendDashboardLog($"Full Flight speed: {action}, managed dot/dashes {data.SpeedDot}/{data.SpeedDashed}, native AT/light {data.NativeAtOn}/{data.NativeAthrLight}, generic A/THR active/armed {data.AutoThrottleActive}/{data.AutoThrottleArmed}, CLB {data.ClimbDetent}, IAS {data.Ias:F0}, target {data.SelectedSpeed:F0}, thrust protection {monitor.Limiting}.");
     }
 
     private void ControlDepartureThrust(FullFlightAirborne flight, A320FlightSensors data, DateTime now)

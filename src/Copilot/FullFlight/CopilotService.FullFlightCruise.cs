@@ -241,8 +241,30 @@ internal sealed partial class CopilotService
         if (!firstOfficerSet) SetFullFlightAltimeter(2, qnh);
     }
 
+    private void SuperviseManagedSpeed(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
+    {
+        var monitor = flight.SpeedSupervisor;
+        var action = monitor.Update(data, now);
+        if (action == A320SpeedSupervisor.Action.ManagedSpeed)
+            SendA320FlightCommand("1 (>L:INI_FCU_MANAGED_SPEED_BUTTON)");
+        else if (action == A320SpeedSupervisor.Action.EngageThrust)
+            SendA320FlightCommand("1 (>L:AP8_BUTTON)");
+        if (monitor.Report || action != A320SpeedSupervisor.Action.None)
+            AppendDashboardLog($"Full Flight speed: {action}, managed dot/dashes {data.SpeedDot}/{data.SpeedDashed}, A/THR active/armed {data.AutoThrottleActive}/{data.AutoThrottleArmed}, CLB {data.ClimbDetent}, IAS {data.Ias:F0}, target {data.SelectedSpeed:F0}, thrust protection {monitor.Limiting}.");
+    }
+
     private void ControlDepartureThrust(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
     {
+        if (flight.SpeedSupervisor.Limiting)
+        {
+            flight.ClimbDetentVerified = false;
+            if (now - flight.LastClimbCommand >= TimeSpan.FromSeconds(1))
+            {
+                flight.LastClimbCommand = now;
+                SendFlightThrottle(flight.Throttle.StabilizingCommands(0.55));
+            }
+            return;
+        }
         var protect = !data.FlapsClean && data.Agl >= 350 && data.VerticalSpeed >= -200
             && A320ClimbSpeed.NeedsProtection(data.Ias, flight.V2, data.FlapLimit, flight.LimitingClimbSpeed);
         if (protect && !flight.LimitingClimbSpeed)
@@ -401,7 +423,8 @@ internal sealed partial class CopilotService
             StopAirborneAutomation(flight, "Ground contact interrupted airborne Full Flight.");
             return;
         }
-        if (!flight.ResumedInFlight && !flight.DescentStarted) ControlDepartureThrust(flight, data, now);
+        if (!flight.DescentStarted && (!flight.ResumedInFlight || data.Ap1Engaged && data.Agl >= 1500))
+            ControlDepartureThrust(flight, data, now);
         if (!data.Ap1Engaged)
         {
             if (flight.ResumedInFlight)

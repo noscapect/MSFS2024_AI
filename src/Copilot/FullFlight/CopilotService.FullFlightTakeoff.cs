@@ -18,6 +18,7 @@ internal sealed partial class CopilotService
     {
         public readonly ImportedFlightPlan Plan = plan;
         public readonly A320ArrivalProfile Profile = new(plan);
+        public readonly A320SpeedSupervisor SpeedSupervisor = new();
         public int? ArrivalHeading;
         public DateTime NextHeadingDial, NextHeadingReport, HeadingRequested, NextHeadingPull;
         public bool UsingFinalHeading, DragOwned, DragRetracting, ReportedConflict, ReachedCruise;
@@ -513,6 +514,8 @@ internal sealed partial class CopilotService
                 StopAirborneAutomation(flight, "An aircraft warning or invalid flight telemetry interrupted Full Flight.");
                 return;
             }
+            if (!flight.DescentStarted && flight.Stage is (DepartureStage.InitialClimb or DepartureStage.Managed or DepartureStage.Cruise))
+                SuperviseManagedSpeed(flight, data, now);
             if (flight.Stage is DepartureStage.Lineup or DepartureStage.CheckingAxes or DepartureStage.Stabilizing or DepartureStage.Roll)
                 DriveFullFlightTakeoff(flight, data, now);
             else if (flight.Stage == DepartureStage.InitialClimb)

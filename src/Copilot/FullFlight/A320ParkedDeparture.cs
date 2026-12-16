@@ -36,10 +36,19 @@ internal static class A320ParkedDeparture
 {
     public static IReadOnlyList<FullFlightStep> Steps { get; } = BuildSteps();
 
-    private static IReadOnlyList<FullFlightStep> BuildSteps()
+    public static IReadOnlyList<FullFlightStep> FastSteps { get; } = BuildSteps(true);
+
+    private static IReadOnlyList<FullFlightStep> BuildSteps(bool fast = false)
     {
         var setup = A320ProcedureLibrary.PowerUpAndInitialSetup;
         var preflight = A320ProcedureLibrary.FlightComputerAndPreFlight;
+        var startApu = new FullFlightStep[]
+        {
+            new("APU MASTER ON", state => state.ApuMasterSwitchOn, "apu-master on"),
+            new("APU master stabilization", state => state.ApuMasterSwitchOn, settleSeconds: 3),
+            new("APU START", state => state.ApuStartButtonOn || state.ApuAvailable,
+                "apu-start on", mustStaySet: false),
+        };
         var steps = new List<FullFlightStep>
         {
             new("BAT 1 AUTO", state => state.Battery1On, "battery-1 on"),
@@ -52,18 +61,28 @@ internal static class A320ParkedDeparture
             new("ADIRS ON BAT extinguished after selector 2", state => !state.AdirsOnBattery,
                 settleSeconds: 2, mustStaySet: false),
             Reuse(setup, "fo-adirs-3"),
+        };
+        if (fast) steps.AddRange(startApu);
+        steps.AddRange(new FullFlightStep[]
+        {
             Reuse(setup, "fo-oxygen"),
             Reuse(setup, "fo-nav-logo"),
             Reuse(setup, "fo-strobe-auto"),
             new("Cockpit power stabilized", state => state.CockpitDisplaysReady,
                 timeoutSeconds: 60, mustStaySet: false),
+        });
+        if (!fast) steps.AddRange(new FullFlightStep[]
+        {
             Reuse(setup, "fo-apu-fire-test", timeoutSeconds: 24),
             Reuse(setup, "fo-engine-one-fire-test", timeoutSeconds: 24),
             Reuse(setup, "fo-engine-two-fire-test", timeoutSeconds: 24),
+        });
+        steps.AddRange(new FullFlightStep[]
+        {
             Reuse(preflight, "fo-seatbelts-auto"),
             Reuse(preflight, "fo-no-smoking-auto"),
             Reuse(preflight, "fo-emergency-lights-armed")
-        };
+        });
 
         Func<AircraftState, double>[] fuelPumpReadbacks =
         {
@@ -78,12 +97,11 @@ internal static class A320ParkedDeparture
                 state => A320FuelPumpProfile.IsOn(read(state)), fuelPumpIndex: index));
         }
 
+        // Fast Setup defers AVAIL and bleed to the existing Flow 3 checks.
+        if (fast) return steps.AsReadOnly();
+        steps.AddRange(startApu);
         steps.AddRange(new FullFlightStep[]
         {
-            new("APU MASTER ON", state => state.ApuMasterSwitchOn, "apu-master on"),
-            new("APU master stabilization", state => state.ApuMasterSwitchOn, settleSeconds: 3),
-            new("APU START", state => state.ApuStartButtonOn || state.ApuAvailable,
-                "apu-start on", mustStaySet: false),
             new("APU AVAIL", state => state.ApuAvailable, timeoutSeconds: 150),
             new("APU BLEED ON", state => state.ApuBleedOn, "apu-bleed on")
         });
@@ -125,11 +143,14 @@ internal static class A320ParkedDeparture
         DepartureInstrumentsVerified(state) && state.CockpitDisplaysReady && state.AllAdirsNav
         && !state.AdirsOnBattery && state.DepartureInstrumentGaugesOk;
 
-    public static bool PowerUpVerified(AircraftState state)
+    public static bool PowerUpVerified(AircraftState state, bool fast = false)
     {
         var flow = A320ProcedureLibrary.PowerUpAndInitialSetup;
-        return VerifiedStepCount(flow, state) == flow.Steps.Count
-            && ProcedureCatalog.FindChecklist(state, flow.Id)!.Items.All(item => item.Verify(state) == true);
+        return state.IsA320NeoV2 && flow.Steps.All(step =>
+                fast && step.Id is ("fo-apu-fire-test" or "fo-engine-one-fire-test" or "fo-engine-two-fire-test")
+                || step.IsComplete(state))
+            && ProcedureCatalog.FindChecklist(state, flow.Id)!.Items.All(item =>
+                fast && item.Challenge == "Fire tests" || item.Verify(state) == true);
     }
 
     public static bool HasApuElectricalPower(AircraftState state) =>

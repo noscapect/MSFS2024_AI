@@ -181,6 +181,53 @@ public sealed class FullFlightSessionTests
     }
 
     [TestMethod]
+    public void FastSetupRequiresQuickDepartAndResetsBetweenFlights()
+    {
+        var session = new FullFlightSession();
+        session.Begin(false, true);
+        Assert.IsFalse(session.FastSetup);
+        session.Begin(true, false);
+        Assert.IsFalse(session.FastSetup);
+        session.Begin(true, true);
+        Assert.IsTrue(session.FastSetup);
+        session.Begin();
+        Assert.IsFalse(session.FastSetup);
+    }
+
+    [TestMethod]
+    public void FastSetupContinuesDuringApuStartWithoutFakingFireOrPowerReadbacks()
+    {
+        var state = ParkedAircraft();
+        state.Battery1On = state.Battery2On = state.ExternalPowerOn = true;
+        state.Adirs1SelectorState = state.Adirs2SelectorState = state.Adirs3SelectorState = 1;
+        var session = new FullFlightSession();
+        session.Begin(true, true);
+        session.AcceptPlan(Plan());
+        Assert.IsNull(session.Update(state, Now));
+        Assert.IsNull(session.Update(state, Now.AddSeconds(2)));
+        Assert.AreEqual("apu-master on", session.Update(state, Now.AddSeconds(4))?.Command);
+        state.ApuMasterSwitchOn = true;
+        Assert.IsNull(session.Update(state, Now.AddSeconds(5)));
+        Assert.IsNull(session.Update(state, Now.AddSeconds(7)));
+        Assert.AreEqual("apu-start on", session.Update(state, Now.AddSeconds(8))?.Command);
+        state.ApuStartButtonOn = true;
+        Assert.AreEqual("crew-oxygen on", session.Update(state, Now.AddSeconds(9))?.Command);
+        state.CrewOxygenOn = state.CockpitDisplaysReady = true;
+        state.NavLogoSelectorPosition = 0;
+        state.StrobeSelectorPosition = 1;
+        Assert.IsTrue(A320ParkedDeparture.PowerUpVerified(state, fast: true));
+        Assert.IsFalse(A320ParkedDeparture.PowerUpVerified(state));
+        Assert.AreEqual("seatbelts auto", session.Update(state, Now.AddSeconds(10))?.Command);
+        state.SeatbeltSelectorPosition = state.NoSmokingSelectorPosition = state.EmergencyExitSelectorPosition = 1;
+        state.FuelPump1State = state.FuelPump2State = state.FuelPump3State = 1;
+        state.FuelPump4State = state.FuelPump5State = state.FuelPump6State = 1;
+        Assert.IsNull(session.Update(state, Now.AddSeconds(11)));
+        Assert.IsTrue(session.Completed);
+        Assert.IsFalse(state.ApuAvailable);
+        Assert.IsFalse(A320ParkedDeparture.HasPushbackPower(state));
+    }
+
+    [TestMethod]
     public void ParkedDepartureWaitsForReadbacksAndReleasesControlAfterApuAndCockpitSetup()
     {
         var state = ParkedAircraft();

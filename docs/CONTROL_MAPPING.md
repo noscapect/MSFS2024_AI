@@ -108,3 +108,23 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Refresh-ControlC
 This regenerates `docs/control-matrix.csv`, validates unique preset names and
 required battery controls, and regenerates the application catalog in
 `src/Copilot/Controls/IniBuildsA320ControlCatalog.Generated.cs`.
+
+### Full Flight A320neo V2 climb and cruise speed
+
+The FCU managed-speed push uses `INI_FCU_MANAGED_SPEED_BUTTON` (see
+`docs/events.txt`). Read `INI_FCU_SPD_DOT` and `INI_FCU_SPD_DASHED`
+independently of the numeric target. Both indicators read 1 during a parked
+aircraft observation. A missing dot for two seconds triggers the managed
+push. A temporary numeric preview with the dot still on does not.
+
+The A/THR toggle uses `AP8_BUTTON`. Monitor `AUTOTHROTTLE ACTIVE` and
+`AUTOPILOT THROTTLE ARM` separately. After seeing either asserted in flight,
+require both off continuously for one second with CLB set before requesting
+re-engagement. Recheck telemetry before any retry and space attempts by
+at least ten seconds. Armed alone does not confirm active thrust regulation.
+A separate level-flight check limits excessive thrust while airspeed rises
+above the managed target. This leaves the FCU speed target unchanged.
+
+Live verification pending for airborne signal transitions, recovery pulses
+and the backup thrust reduction. The parked aircraft returned zero for
+both autothrottle signals.

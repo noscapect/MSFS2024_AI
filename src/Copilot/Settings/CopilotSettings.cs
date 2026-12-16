@@ -40,6 +40,7 @@ public sealed class CopilotSettings
     public bool UseSayIntentionsCopilotCommunications { get; set; } = true;
     public bool EnableGsxIntegration { get; set; } = true;
     public bool FullFlightQuickDepart { get; set; }
+    public bool FullFlightFastSetup { get; set; }
     public bool GsxAutomaticallyRequestBoarding { get; set; } = true;
     public bool GsxAutomaticallyPrepareDeparture { get; set; } = true;
     public bool GsxAutomaticallyRequestDeboarding { get; set; } = true;

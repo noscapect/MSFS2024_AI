@@ -41,7 +41,7 @@ internal sealed partial class CopilotService
     private bool _fullFlightEquipmentVerified;
     private string? _fullFlightEquipmentStatus;
     private DateTime _lastLiveAircraftFrameUtc;
-    private CheckBox? _quickDepartToggle;
+    private CheckBox? _quickDepartToggle, _fastSetupToggle;
     private bool QuickDepartActive => _settings.FullFlightQuickDepart &&
         (_fullFlight.IsActive || _fullFlightDeparture != null || _fullFlightPushback != null);
     private Button? _fullFlightStartButton;
@@ -92,12 +92,25 @@ internal sealed partial class CopilotService
             Margin = new Padding(8, 6, 8, 0),
             AccessibleDescription = "Skip GSX passenger and baggage boarding. Keep the SimBrief payload and GSX pushback."
         };
+        _fastSetupToggle = new CheckBox
+        {
+            AutoSize = true, Text = "Fast Setup", Visible = _quickDepartToggle.Checked,
+            Checked = _settings.FullFlightFastSetup, Margin = new Padding(0, 6, 8, 0),
+            AccessibleDescription = "Skip simulated fire tests and continue preflight during APU startup."
+        };
+        _fastSetupToggle.CheckedChanged += (_, _) =>
+        {
+            _settings.FullFlightFastSetup = _fastSetupToggle.Checked;
+            SettingsStore.Save(_settings);
+        };
         _quickDepartToggle.CheckedChanged += (_, _) =>
         {
             _settings.FullFlightQuickDepart = _quickDepartToggle.Checked;
+            _fastSetupToggle.Visible = _quickDepartToggle.Checked;
             SettingsStore.Save(_settings);
         };
         panel.Controls.Add(_quickDepartToggle);
+        panel.Controls.Add(_fastSetupToggle);
         panel.Controls.Add(_fullFlightPauseButton);
         panel.Controls.Add(_fullFlightCancelButton);
         panel.Controls.Add(_fullFlightStatusLabel);
@@ -179,7 +192,9 @@ internal sealed partial class CopilotService
         _fullFlightMcduPreparationStarted = false;
         _fullFlightMcduPrepared = false;
         _fullFlightMcduStatus = "Checking the aircraft's SimBrief import.";
-        _fullFlight.Begin();
+        _fullFlight.Begin(_settings.FullFlightQuickDepart, _settings.FullFlightFastSetup);
+        if (_fullFlight.FastSetup)
+            AppendDashboardLog("Fast Setup skips simulated fire tests and continues preflight during APU startup.");
         if (QuickDepartActive)
             AppendDashboardLog("Quick Depart: skipping GSX passenger and baggage boarding. Using the instant SimBrief load.");
         UpdateDashboard();
@@ -309,7 +324,7 @@ internal sealed partial class CopilotService
     {
         var flow = A320ProcedureLibrary.PowerUpAndInitialSetup;
         if (_state == null || _completedProcedureIds.Contains(flow.Id)
-            || !A320ParkedDeparture.PowerUpVerified(_state))
+            || !A320ParkedDeparture.PowerUpVerified(_state, _fullFlight.FastSetup))
             return;
         _completedProcedureIds.Add(flow.Id);
         SaveProcedureSession();
@@ -426,7 +441,12 @@ internal sealed partial class CopilotService
             if (step.Id == _fullFlightDepartureAction) return;
             switch (step.Id)
             {
+                case "captain-apu-bleed" when _fullFlight.FastSetup && state.ApuAvailable:
+                    _fullFlightDepartureAction = step.Id;
+                    SetApuBleed(true);
+                    break;
                 case "captain-external-power-off" when state.ApuAvailable && state.ApuGeneratorSwitchOn
+                    && (!_fullFlight.FastSetup || state.ApuBleedOn)
                     && !IsFullFlightBoardingPending():
                     _fullFlightDepartureAction = step.Id;
                     SetExternalPower(false);
@@ -881,6 +901,7 @@ internal sealed partial class CopilotService
             || _fullFlightTaxi != null || _fullFlightAirborne != null;
         var blocker = active ? null : FullFlightStartBlocker(DateTime.UtcNow);
         _quickDepartToggle!.Enabled = !active;
+        _fastSetupToggle!.Enabled = !active;
         _fullFlightStartButton.Enabled = !active && blocker == null;
         _fullFlightPauseButton!.Enabled = _fullFlight.IsActive && _fullFlight.Plan != null;
         _fullFlightPauseButton.Text = _fullFlight.IsPaused ? "Resume" : "Pause";

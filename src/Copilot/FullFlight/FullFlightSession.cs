@@ -4,7 +4,8 @@ namespace Msfs2024Ai.Copilot.FullFlight;
 
 internal sealed class FullFlightSession
 {
-    private static IReadOnlyList<FullFlightStep> Steps => A320ParkedDeparture.Steps;
+    public bool FastSetup { get; private set; }
+    private IReadOnlyList<FullFlightStep> Steps => FastSetup ? A320ParkedDeparture.FastSteps : A320ParkedDeparture.Steps;
     private int _completedSteps;
     private DateTime? _stepStartedUtc;
     private DateTime _pausedUtc;
@@ -15,8 +16,9 @@ internal sealed class FullFlightSession
     public ImportedFlightPlan? Plan { get; private set; }
     public string Activity { get; private set; } = "Parked departure preparation";
 
-    public void Begin()
+    public void Begin(bool quickDepart = false, bool fastSetup = false)
     {
+        FastSetup = quickDepart && fastSetup;
         Plan = null;
         _completedSteps = 0;
         _stepStartedUtc = null;

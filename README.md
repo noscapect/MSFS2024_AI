@@ -84,7 +84,12 @@ boarding and baggage loading. The tablet still applies the planned SimBrief
 weights and fuel instantly. GSX pushback remains available. The switch defaults
 to off, remembers your choice and leaves normal First Officer flights unchanged.
 If an external GSX boarding service has already started, it must finish first.
-Allow time for cockpit setup, MCDU programming, ATC clearance and tug arrival.
+Enabling **Quick Depart** reveals **Fast Setup** beside it. This optional
+setting skips the three simulated fire tests and starts the APU after ADIRS
+selection. Cockpit setup and MCDU preparation continue during startup.
+Flow 3 still waits for APU availability and bleed before disconnecting external
+power. Turning Quick Depart off hides Fast Setup and restores normal checks.
+Allow time for MCDU programming, ATC clearance and tug arrival.
 A complete cold and dark Quick Depart run still needs simulator validation.
 
 Select **Start Full Flight preview** on the desktop dashboard. It fetches the

@@ -1,13 +1,16 @@
 # MSFS 2024 Virtual First Officer
 
-MSFS 2024 Virtual First Officer is a free Windows companion for Microsoft
-Flight Simulator 2024. It guides a complete gate-to-gate flight, performs
-supported First Officer duties, monitors Captain actions, verifies cockpit
-changes, and provides spoken operational callouts.
+A free Windows companion for Microsoft Flight Simulator 2024. Choose the mode
+that matches how you want to fly.
 
-> Version 1.0.0 is the first stable release of the supported-aircraft set.
-> Keep flying the aircraft and be prepared to take over whenever an action
-> cannot be completed or verified.
+| Mode | Aircraft | What you do |
+| --- | --- | --- |
+| [Virtual First Officer](#first-flight) | All six supported aircraft | Fly as Captain and manage the flight computer. The First Officer runs checks, operates supported controls and makes callouts across twelve flows from power-up to shutdown. |
+| [Full Flight preview](#full-flight-preview) | iniBuilds A320neo V2 only | Provide a SimBrief plan and supervise automated flight from the stand to a runway stop. Take over for taxi-in and parking. |
+
+**Release scope.** Version 1.0.0 is the stable First Officer baseline. The
+preview section describes development on `main`. Check the release notes for
+the features included in your download.
 
 ## Supported aircraft
 
@@ -25,7 +28,7 @@ remains **experimental**; see their warnings below.
 Unsupported aircraft are detected but not controlled. The app does not send
 guessed generic commands to an unknown cockpit.
 
-## Highlights
+## First Officer features
 
 - Twelve flows covering cold and dark through parking and shutdown
 - Aircraft-specific Airbus and Boeing procedures
@@ -56,101 +59,6 @@ focuses on verified configuration changes and operational calls.
 
 The release package contains the required SimConnect client libraries. The
 MSFS SDK is not required to run the app.
-
-### Full Flight Mode development preview
-
-Full Flight is a proof of concept for Gatebound's passenger experience. The goal
-is one autonomous run from departure gate to arrival gate, with **Return
-control** available if the player chooses to take over. The preview supports
-only the **iniBuilds A320neo V2**. We may add more aircraft once Full Flight
-works reliably on this one.
-
-The preview includes pushback, engine start, departure taxi, takeoff,
-managed climb and cruise supervision. The iniBuilds A320neo V2 ILS landing
-preview adds descent preparation, approach configuration, dual-autopilot
-autoland and a stop on the runway using built-in ATC. When simulator ATC
-leaves the aircraft too high or directs it away from final, Full Flight can
-use the SimBrief descent plan and planned ILS runway to guide the intercept.
-It still requires matching landing clearance. The landing sequence
-still needs an end-to-end simulator test. Arrival taxi and parking are future
-work. Generate a
-current **A20N** SimBrief plan with both runways and
-start at a departure-airport stand with the parking brake set, engines off
-and external power available. Set your Pilot ID or username in **Integrations**.
-
-For a faster cold and dark start, select **Quick Depart** next to
-**Start Full Flight preview** before starting the flight. This skips GSX passenger
-boarding and baggage loading. The tablet still applies the planned SimBrief
-weights and fuel instantly. GSX pushback remains available. The switch defaults
-to off, remembers your choice and leaves normal First Officer flights unchanged.
-If an external GSX boarding service has already started, it must finish first.
-Enabling **Quick Depart** reveals **Fast Setup** beside it. This optional
-setting skips the three simulated fire tests and starts the APU after ADIRS
-selection. Cockpit setup and MCDU preparation continue during startup.
-Flow 3 still waits for APU availability and bleed before disconnecting external
-power. Turning Quick Depart off hides Fast Setup and restores normal checks.
-Allow time for MCDU programming, ATC clearance and tug arrival.
-A complete cold and dark Quick Depart run still needs simulator validation.
-
-Select **Start Full Flight preview** on the desktop dashboard. It fetches the
-latest plan and runs parked setup through electrical power, ADIRS NAV, fire
-tests, lights and signs, fuel pumps, APU start and bleed. It checks off Flow 1
-after verification and continues with the standard First Officer flows.
-
-Full Flight sets both flight directors and local QNH from simulator weather
-and checks their readbacks before continuing. It selects FMGC, opens INIT A,
-and requests the current SimBrief plan using the pilot ID configured in the
-iniBuilds tablet. It checks the native tablet airport fields and the aircraft's
-OFP and route receipts. With the MSFS Coherent debugger available in Developer
-Mode, Full Flight imports SimBrief on the tablet's Payload page and selects
-Instant loading after verifying the planned passenger count and weights. It confirms
-actual payload and fuel through simulator telemetry. With Quick Depart off and
-GSX auto boarding enabled, it sends the passenger count to GSX. If boarding is already underway, it gives
-GSX time to finish before applying the load.
-It uses the departure runway, takeoff weight and live simulator
-weather to calculate and confirm takeoff data through the native tablet and MCDU.
-The stock simulator route API loads and reads back the departure and arrival
-procedures. Full Flight enters the INIT B weights using the tablet loadsheet
-and checks the resulting FMGS takeoff weight. **Return control** resumes the
-normal First Officer workflow at the current step. SayIntentions can request
-clearances when Copilot communications is enabled. With built-in ATC, Full
-Flight files the route and uses the simulator's Communications choices to
-request and verify IFR and pushback clearance.
-With automatic GSX boarding enabled and Quick Depart off,
-the app starts boarding after verifying the tablet load, uses GSX's recommended handler when
-listed, boards both pilots and cabin crew, and waits for GSX to finish boarding
-and loading baggage. The reported boarded count must match SimBrief.
-It declines early tug attachment during preflight.
-
-After confirming APU power, departure configuration, closed doors and
-clearance, Full Flight continues automatically into pushback. It uses the GSX
-pushback route when available and the MSFS tug as its fallback. **Return control**
-hands over the regular flow at its current step.
-The MSFS tug performs a short straight push. Copilot starts Engine 2 and then
-Engine 1 when the tug sequence permits it, and records the regular Flow 4 checks.
-Once the tug is clear and the parking brake is set, Flow 5 uses the named
-taxiways from built-in MSFS ATC to plan a route to the runway holding point.
-It targets 20 knots on clear straights and up to 10 knots in corners. Flow 5
-requires a verified stop short of the runway with the parking brake set.
-
-Flows 6–8 continue from that stop without a separate start button. Copilot
-checks the runway entry and FMGS takeoff speeds, requests takeoff clearance
-from built-in MSFS Tower, lines up and rotates at the FMGS VR. It engages the
-A320 autopilot for the managed departure, sets the FCU from ATC climb
-clearances and records the regular flows as they complete. The brake stays set
-while waiting at the holding point for tower clearance. If conditions change
-during lineup, Copilot adjusts engine anti-ice. Before takeoff it holds the
-brakes and waits for both switches to match, then resumes automatically.
-
-After level-off, Full Flight keeps monitoring cruise. It can stabilize the
-aircraft after an AP1 disconnect and attempt to re-engage it within the
-monitored flight envelope. It also checks cruise altitude hold and engine
-anti-ice against simulator conditions. **Return control** is available during
-these stages. Autonomous takeoff through cruise is pending live validation.
-
-MSFS treats the left-seat pilot as the player's avatar in this aircraft. The
-simulator hides that avatar in cockpit-camera views. Full Flight preserves the
-current camera and uses the aircraft's existing animated copilot.
 
 ### PMDG 737-800 and 777-300ER
 
@@ -185,9 +93,7 @@ from the cockpit. See the
 The repository contains a dedicated Asobo 737 MAX profile using native
 SimConnect Input Events and aircraft-specific procedures. Flows 1–6 have
 received iterative live testing, but the MAX profile is not yet gate-to-gate
-validated. It remains explicitly **experimental** in v1.0.0, and
-further MAX development is paused while work focuses on
-the desktop UX redesign and MSFS 2024 EFB companion.
+validated. The profile remains experimental and development is paused.
 
 Do not rely on its current "Takeoff configuration normal" callout as an
 independent trim or flight-control check. Before takeoff, manually verify the
@@ -263,18 +169,20 @@ a different flight.
 The exact actions and ownership differ between aircraft. The loaded aircraft
 always determines which procedure profile is used.
 
-## SimBrief
+## First Officer integrations and callouts
 
-SimBrief support is free and optional. Open **Manage SimBrief**, enter a Pilot
-ID or username, and import the latest generated OFP.
+### SimBrief
 
-The app uses the OFP as a read-only operational briefing for route, runway,
-cruise, fuel, flap, and takeoff-reference comparisons. It never writes to the
-aircraft FMC or MCDU and will not block a flight if SimBrief is unavailable.
+In First Officer mode, SimBrief is optional. Enter your Pilot ID or username
+in the SimBrief settings and import the latest operational flight plan (OFP).
+
+The First Officer compares route, runway, cruise, fuel, flap and takeoff data
+against the OFP. You enter FMC or MCDU data yourself and can fly without an
+OFP. The Full Flight preview requires an OFP and automates parts of MCDU entry.
 Pilots with a paid Navigraph subscription can generate the OFP using the current
 AIRAC; the app still connects only to SimBrief and requires no Navigraph login.
 
-## SayIntentions
+### SayIntentions
 
 SayIntentions support is optional and requires its Windows client with an
 active flight. The app discovers the active local SayIntentions session; it
@@ -299,7 +207,7 @@ monitors communication history before advancing. It never selects or tunes a
 frequency. If SayIntentions is unavailable, built-in MSFS ATC remains the
 normal fallback.
 
-## Voice callouts
+### Voice callouts
 
 - **Minimal:** essential takeoff, gear, minimums, and landing calls
 - **Standard:** adds verified flap, speedbrake, stable-approach, and takeoff
@@ -310,7 +218,7 @@ normal fallback.
 SayIntentions may apply the language configured for its First Officer. The app
 always supplies standard operational callouts in English.
 
-## GSX Pro
+### GSX Pro
 
 GSX Pro support is optional beta functionality. When enabled under **Manage
 integrations**, the app can request the user-configured boarding service and
@@ -318,37 +226,130 @@ coordinate **Prepare for Pushback and Departure** with the normal preflight and
 engine-start flows. GSX remains responsible for service configuration,
 aircraft and airport profiles, doors, loading, deicing, and pushback choices.
 
-Every contextual GSX question is shown to the pilot rather than guessed. The
+In First Officer mode, you answer contextual GSX prompts. The
 integration does not take control from another GSX-aware add-on without an
 explicit recovery choice, and normal flows remain available when GSX is not
 installed or disabled.
 
-## Important limitations
+## First Officer limitations
 
-- This is assistance software, not an autopilot and not a replacement for
-  aircraft knowledge or checklists.
-- ATC communication is handled by the selected ATC service. FMC/MCDU data
-  entry remains a pilot responsibility.
-- Automatic QNH/STD switching is excluded because a sufficiently reliable,
-  verified interface was not found for every supported aircraft.
+- You fly the aircraft, manage the FMC or MCDU and verify the altimeter
+  setting, including QNH/STD transitions. Use the aircraft checklists.
 - Airline procedures vary. The included configuration is a practical standard
   profile and can be overridden where settings are available.
 - Aircraft or simulator updates can change cockpit interfaces. Stop the flow
   and take over if the displayed state does not match the cockpit.
-- The Asobo 737 MAX profile is experimental and active development is paused.
-  Its imported
-  SimBrief takeoff flap value is not currently compared with live MAX FMC
-  takeoff data, and stabilizer/elevator state is not yet verified.
-- The iniBuilds A310-300 implementation is complete for the current scope. Its
-  dedicated twelve-flow catalog, checklists, SimBrief and approach contracts,
-  A310-only commands, and native readbacks cover the full gate-to-gate sequence.
-  Deliberate captain decisions and controls without a safe native interface
-  remain manual. Further A310 work is maintenance and field validation rather
-  than planned feature development.
-- The PMDG 777-300ER implementation has a complete dedicated twelve-flow
-  automation and checklist catalog, but is not yet classified as operationally
-  supported. Ordered in-simulator
-  validation remains required before its development warning can be removed.
+## Full Flight preview
+
+**Development build on `main` · iniBuilds A320neo V2 only.** Stay ready to
+take over. A complete cold-and-dark flight through landing still needs live
+simulator validation. Select **Return control** to resume the regular First
+Officer workflow at the current step.
+
+### Before you start
+
+1. Generate a current **A20N** SimBrief plan with both runways and an ILS arrival.
+2. Enter your Pilot ID or username in **Integrations** and configure the
+   corresponding SimBrief Pilot ID in the iniBuilds tablet.
+3. Load cold and dark at the departure stand with the parking brake set,
+   engines off and external power available. Enable the MSFS Coherent
+   debugger in Developer Mode for tablet automation.
+4. Use built-in MSFS ATC for the departure taxi and ILS sequences described
+   below. Choose any startup options before selecting **Start Full Flight preview**.
+
+### Startup options
+
+For a faster cold and dark start, select **Quick Depart** next to
+**Start Full Flight preview** before starting the flight. This skips GSX passenger
+boarding and baggage loading. The tablet still applies the planned SimBrief
+weights and fuel instantly. GSX pushback remains available. The switch defaults
+to off, remembers your choice and leaves normal First Officer flights unchanged.
+If an external GSX boarding service has already started, it must finish first.
+
+Enabling **Quick Depart** reveals **Fast Setup** beside it. This optional
+setting skips the three simulated fire tests and starts the APU after ADIRS
+selection. Cockpit setup and MCDU preparation continue during startup.
+Flow 3 still waits for APU availability and bleed before disconnecting external
+power. Turning Quick Depart off hides Fast Setup and restores normal checks.
+Allow time for MCDU programming, ATC clearance and tug arrival.
+
+### Parked setup and boarding
+
+The preview fetches the latest plan and manages electrical power, ADIRS NAV,
+lights, signs, fuel pumps, APU start and bleed. It runs the fire tests unless
+Fast Setup is active. It checks off Flow 1
+after verification and continues with the standard First Officer flows.
+
+Full Flight sets both flight directors and local QNH from simulator weather
+and checks their readbacks before continuing. It selects FMGC, opens INIT A,
+and requests the current SimBrief plan using the pilot ID configured in the
+iniBuilds tablet. It checks the native tablet airport fields and the aircraft's
+OFP and route receipts. With the MSFS Coherent debugger available in Developer
+Mode, Full Flight imports SimBrief on the tablet's Payload page and selects
+Instant loading after verifying the planned passenger count and weights. It confirms
+actual payload and fuel through simulator telemetry. With Quick Depart off and
+GSX auto boarding enabled, it sends the passenger count to GSX. If boarding is already underway, it gives
+GSX time to finish before applying the load.
+It uses the departure runway, takeoff weight and live simulator
+weather to calculate and confirm takeoff data through the native tablet and MCDU.
+The stock simulator route API loads and reads back the departure and arrival
+procedures. Full Flight enters the INIT B weights using the tablet loadsheet
+and checks the resulting FMGS takeoff weight. SayIntentions can request
+clearances when Copilot communications is enabled. With built-in ATC, Full
+Flight files the route and uses the simulator's Communications choices to
+request and verify IFR and pushback clearance.
+With automatic GSX boarding enabled and Quick Depart off,
+the app starts boarding after verifying the tablet load, uses GSX's recommended handler when
+listed, boards both pilots and cabin crew, and waits for GSX to finish boarding
+and loading baggage. The reported boarded count must match SimBrief.
+It declines early tug attachment during preflight.
+
+### Pushback and departure taxi
+
+After confirming APU power, departure configuration, closed doors and
+clearance, Full Flight continues automatically into pushback. It uses the GSX
+pushback route when available and the MSFS tug as its fallback.
+The MSFS tug performs a short straight push. Copilot starts Engine 2 and then
+Engine 1 when the tug sequence permits it, and records the regular Flow 4 checks.
+Once the tug is clear and the parking brake is set, Flow 5 uses the named
+taxiways from built-in MSFS ATC to plan a route to the runway holding point.
+It targets 20 knots on clear straights and up to 10 knots in corners. Flow 5
+requires a verified stop short of the runway with the parking brake set.
+
+### Takeoff and cruise
+
+Flows 6–8 continue from that stop without a separate start button. Copilot
+checks the runway entry and FMGS takeoff speeds, requests takeoff clearance
+from built-in MSFS Tower, lines up and rotates at the FMGS VR. It engages the
+A320 autopilot for the managed departure, sets the FCU from ATC climb
+clearances and records the regular flows as they complete. The brake stays set
+while waiting at the holding point for tower clearance. If conditions change
+during lineup, Copilot adjusts engine anti-ice. Before takeoff it holds the
+brakes and waits for both switches to match, then resumes automatically.
+
+After level-off, Full Flight keeps monitoring cruise. It can stabilize the
+aircraft after an AP1 disconnect and attempt to re-engage it within the
+monitored flight envelope. It also checks cruise altitude hold and engine
+anti-ice against simulator conditions. The preview also monitors managed speed and autothrust.
+
+### Descent, ILS and rollout
+
+Full Flight uses the planned arrival and ATC restrictions to manage descent.
+It submits PERF APPR data during descent. **Verify the values on the MCDU.**
+If ATC leaves the aircraft high or vectors it away from final, the preview can
+use the SimBrief descent plan and planned ILS geometry to guide the intercept.
+
+For autoland, the preview checks localizer and glideslope capture, both
+autopilots, landing configuration and Tower clearance for the same runway.
+If final checks fail, it can initiate a go-around and return control to you.
+On a successful landing, automation ends with Flow 10 at a **runway stop**.
+Take over to vacate the runway, taxi to the gate and complete shutdown.
+
+### Cockpit camera
+
+MSFS treats the left-seat pilot as the player's avatar in this aircraft. The
+simulator hides that avatar in cockpit-camera views. Full Flight preserves the
+current camera and uses the aircraft's existing animated copilot.
 
 ## Troubleshooting and issue reports
 

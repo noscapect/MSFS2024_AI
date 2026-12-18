@@ -21,6 +21,7 @@ internal sealed partial class CopilotService
     private bool _fullFlightRecoveringTug;
     private CancellationTokenSource? _fullFlightDeparture;
     private string? _fullFlightDepartureAction;
+    private DateTime _departureAtcRetryUtc;
     private string? _fullFlightVerifiedAtcStep;
     private DateTime? _fullFlightInstrumentCommandUtc;
     private string? _fullFlightMcduCommand;
@@ -289,6 +290,7 @@ internal sealed partial class CopilotService
                 _fullFlightDeparture = new CancellationTokenSource();
                 _fullFlightDepartureAction = null;
                 _fullFlightVerifiedAtcStep = null;
+                _departureAtcRetryUtc = default;
                 _fullFlightBuiltInAtcStatus = null;
                 _fullFlightPushbackStartStatus = null;
                 _fullFlightEquipmentRequested = false;
@@ -460,6 +462,7 @@ internal sealed partial class CopilotService
                 case "captain-pushback-clearance" when state.SayIntentionsAtcActive
                     && FullFlightPushbackClearanceBlocker(state) == null:
                     if (_sayIntentionsHandoffInProgress || _pendingSayIntentionsAtcStepId != null) break;
+                    if (DateTime.UtcNow < _departureAtcRetryUtc || _fullFlightVerifiedAtcStep == step.Id) break;
                     _fullFlightDepartureAction = step.Id;
                     _ = HandleConfirmButtonAsync();
                     break;

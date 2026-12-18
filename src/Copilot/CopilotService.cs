@@ -15779,6 +15779,22 @@ internal sealed partial class CopilotService : Form
             : CancellationTokenSource.CreateLinkedTokenSource(
                 _sayIntentionsCancellation.Token, _fullFlightDeparture.Token);
         var cancellationToken = departureCancellation?.Token ?? _sayIntentionsCancellation.Token;
+
+        void ReportInstructionFailure(string reason)
+        {
+            if (cancellationToken.IsCancellationRequested) return;
+            if (departureCancellation != null && _fullFlightDepartureAction == step.Id
+                && _procedureRunner.CurrentStep?.Id == step.Id
+                && _fullFlightVerifiedAtcStep != step.Id)
+            {
+                _departureAtcRetryUtc = DateTime.UtcNow.AddSeconds(10);
+                _fullFlightDepartureAction = null;
+                AppendDashboardLog($"{reason} Full Flight will recheck ATC history and retry in 10 seconds.");
+                return;
+            }
+            AppendDashboardLog($"{reason} Check the integration, then press Confirm again.");
+        }
+
         try
         {
             var communications = await _sayIntentionsClient.GetCommunicationsAsync(
@@ -15804,8 +15820,7 @@ internal sealed partial class CopilotService : Form
                 desiredOverride: true);
             if (!accepted)
             {
-                AppendDashboardLog(
-                    "SayIntentions did not accept the Copilot communications handoff. Check the integration, then press Confirm again.");
+                ReportInstructionFailure("SayIntentions did not accept the Copilot communications handoff.");
                 return;
             }
 
@@ -15843,8 +15858,7 @@ internal sealed partial class CopilotService : Form
                 _pendingSayIntentionsAtcStepId = null;
                 _pendingSayIntentionsAtcBaselineId = 0;
                 _pendingSayIntentionsAtcStartedUtc = null;
-                AppendDashboardLog(
-                    "SayIntentions did not accept the First Officer instruction. Check the integration, then press Confirm again.");
+                ReportInstructionFailure("SayIntentions did not accept the First Officer instruction.");
                 return;
             }
 
@@ -15863,8 +15877,7 @@ internal sealed partial class CopilotService : Form
             _pendingSayIntentionsAtcStepId = null;
             _pendingSayIntentionsAtcBaselineId = 0;
             _pendingSayIntentionsAtcStartedUtc = null;
-            AppendDashboardLog(
-                "SayIntentions could not start the First Officer communication. Check the integration, then press Confirm again.");
+            ReportInstructionFailure("SayIntentions could not start the First Officer communication.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

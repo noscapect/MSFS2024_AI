@@ -52,9 +52,12 @@ internal sealed partial class CopilotService
     private void BeginFullFlightTaxi(ImportedFlightPlan plan)
     {
         if (Connection is not { } connection || _state is not { } state || !CanOwnTaxi(state)
-            || !state.ParkingBrakeSet || !state.AtcClearedIfr || state.SayIntentionsAtcActive)
+            || !state.ParkingBrakeSet || !HasFullFlightIfr(state))
         {
-            _fullFlight.Stop("Full Flight taxi requires both engines stable and MSFS IFR clearance at the departure airport.");
+            var reason = _state is { } current && !HasFullFlightIfr(current)
+                ? $"Autonomous taxi requires verified IFR clearance from {(current.SayIntentionsAtcActive ? "SayIntentions" : "MSFS ATC")}."
+                : "Full Flight taxi requires both engines stable, the tug clear, and the parking brake set.";
+            _fullFlight.Stop(reason);
             AppendDashboardLog(_fullFlight.Activity);
             return;
         }
@@ -122,7 +125,8 @@ internal sealed partial class CopilotService
         if (step.Id == "fo-taxi-clearance" && !taxi.ClearanceRequested)
         {
             taxi.ClearanceRequested = true;
-            taxi.Status = "Requesting the IFR taxi clearance from MSFS Ground.";
+            taxi.Status = state.SayIntentionsAtcActive ? "Requesting taxi clearance from SayIntentions Ground."
+                : "Requesting the IFR taxi clearance from MSFS Ground.";
             _ = GetFullFlightTaxiClearanceAsync(taxi, _fullFlight.Plan!);
         }
         if (step.Id == "fo-ecam" && !state.FullFlightEcamClear)
@@ -187,19 +191,24 @@ internal sealed partial class CopilotService
         {
             var tablet = A320TabletLoading.FromPlan(plan)
                 ?? throw new InvalidOperationException("The active SimBrief plan is incomplete.");
-            var clearance = await tablet.RequestDepartureTaxiAsync(taxi.Cancellation.Token);
+            var sayIntentions = _state?.SayIntentionsAtcActive == true;
+            var clearance = sayIntentions
+                ? await RequestFullFlightSayIntentionsClearanceAsync(plan,
+                    "Request taxi clearance to the departure runway with the named taxiway route.",
+                    A320TabletLoading.ParseSayIntentionsTaxiClearance, taxi.Cancellation.Token)
+                : await tablet.RequestDepartureTaxiAsync(taxi.Cancellation.Token);
             if (_fullFlightTaxi != taxi || taxi.StopReason != null) return;
             if (!clearance.Runway.Equals(plan.OriginRunway, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"ATC assigned runway {clearance.Runway}, but the FMGS is prepared for {plan.OriginRunway}.");
             taxi.Clearance = clearance;
-            AppendDashboardLog($"Full Flight verified MSFS taxi clearance to runway {clearance.Runway} via {string.Join(" ", clearance.Taxiways)}.");
+            AppendDashboardLog($"Full Flight verified {(sayIntentions ? "SayIntentions" : "MSFS")} taxi clearance to runway {clearance.Runway} via {string.Join(" ", clearance.Taxiways)}.");
         }
         catch (Exception ex) when (ex is HttpRequestException or WebSocketException or OperationCanceledException
             or IOException or InvalidOperationException)
         {
             if (_fullFlightTaxi != taxi) return;
             AppLog.Write($"Full Flight taxi clearance failed: {ex}");
-            RequestFullFlightTaxiStop(taxi, ex is InvalidOperationException ? ex.Message : "Could not verify an MSFS taxi clearance.");
+            RequestFullFlightTaxiStop(taxi, ex is InvalidOperationException ? ex.Message : "Could not verify taxi clearance from the active ATC provider.");
         }
     }
 

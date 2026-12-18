@@ -62,6 +62,17 @@ internal sealed partial class A320TabletLoading
             snapshot.controllerLines.Concat(snapshot.lines).Where(line => own.IsMatch(line)));
     }
 
+    internal static A320TaxiClearance? ParseSayIntentionsTaxiClearance(string message)
+    {
+        if (Regex.IsMatch(message, @"\b(?:cross|hold position|give way|behind)\b", RegexOptions.IgnoreCase)) return null;
+        var normalized = Regex.Replace(message,
+            @"\btaxi\s+to\s+(runway\s+\d{1,2}\s*(?:left|right|center|centre|[LRC])?)\s+via\s+(?:taxiways?\s+)?",
+            "taxi to and hold short of $1 via taxiways ", RegexOptions.IgnoreCase);
+        normalized = Regex.Replace(normalized, @"\s*,?\s*\bhold short(?: of runway\s+\d{1,2}\s*(?:left|right|center|centre|[LRC])?)?(?=[.!?]|$)", ".",
+            RegexOptions.IgnoreCase);
+        return ParseDepartureTaxiClearance(normalized);
+    }
+
     internal static A320TaxiClearance? ParseDepartureTaxiClearance(string message)
     {
         var match = Regex.Match(message,

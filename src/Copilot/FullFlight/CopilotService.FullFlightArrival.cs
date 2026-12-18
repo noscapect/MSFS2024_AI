@@ -152,6 +152,12 @@ internal sealed partial class CopilotService
         var height = state.RadioHeightFeet > 0 ? state.RadioHeightFeet : data.Agl;
         var configured = state.GearHandleDown && state.FlapsAtDetent(4) && state.GroundSpoilersArmed;
         var autoland = ilsTuned && signal && data.IlsCaptured && data.Ap1Engaged && data.Ap2Light == 1;
+        if (flight.SayIntentionsSession != null && !flight.RequestedSayIntentionsLanding
+            && landing == null && data.IlsCaptured && distance is > 0 and <= 12)
+        {
+            flight.RequestedSayIntentionsLanding = true;
+            _ = RequestSayIntentionsLandingAsync(flight);
+        }
         if (autoland && configured && landing?.Runway == runway && courseError <= 15 && !flight.LandingGuidanceVerified)
         {
             flight.LandingGuidanceVerified = true;

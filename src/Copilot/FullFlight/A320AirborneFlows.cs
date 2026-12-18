@@ -46,7 +46,7 @@ internal static class A320AirborneFlows
     public static readonly ProcedureDefinition BeforeTakeoff = WithVerification(A320ProcedureLibrary.BeforeTakeoff,
         ("captain-briefing", "Departure runway, performance and climb reviewed", state => state.FullFlightTakeoffBriefed),
         ("fo-engine-anti-ice", "Engine anti-ice verified for simulator conditions", state => state.FullFlightAntiIceSet),
-        ("fo-takeoff-clearance", "MSFS Tower takeoff clearance received", state => state.TakeoffClearanceReceived));
+        ("fo-takeoff-clearance", "Tower takeoff clearance received", state => state.TakeoffClearanceReceived));
 
     public static readonly ProcedureDefinition TakeoffAndClimb = WithClimbLighting(WithVerification(A320ProcedureLibrary.TakeoffAndClimb,
         ("fo-v1", "V1", state => state.FullFlightV1Reached),

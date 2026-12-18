@@ -8,6 +8,19 @@ namespace Copilot.Tests;
 public sealed class A320TaxiTests
 {
     [TestMethod]
+    public void SayIntentionsTaxiRouteKeepsTheAssignedRunwayAndRejectsCrossings()
+    {
+        var clearance = A320TabletLoading.ParseSayIntentionsTaxiClearance(
+            "Taxi to runway 27 right via A, B2, hold short of runway 27 right.");
+        Assert.IsNotNull(clearance);
+        Assert.AreEqual("27R", clearance.Runway);
+        CollectionAssert.AreEqual(new[] { "A", "B2" }, clearance.Taxiways.ToArray());
+        Assert.IsNull(A320TabletLoading.ParseSayIntentionsTaxiClearance(
+            "Taxi to runway 27 right via A, B2, cross runway 27 left."));
+        Assert.IsNull(A320TabletLoading.ParseSayIntentionsTaxiClearance("Taxi to runway 27 right."));
+    }
+
+    [TestMethod]
     public void TaxiSteeringMapsToTheA320NoseWheelDirection()
     {
         Assert.AreEqual(5734, A320TaxiController.SteeringAxis(-0.35));

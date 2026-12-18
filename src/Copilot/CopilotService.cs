@@ -13039,6 +13039,7 @@ internal sealed partial class CopilotService : Form
             var communications = await _sayIntentionsClient
                 .GetCommunicationsAsync(flight, cancellationToken);
             CaptureSayIntentionsArrivalStand(flight, communications);
+            CaptureFullFlightSayIntentionsIfr(flight, communications);
             if (_sayIntentionsRuntime.IsNewCommunicationSession(flight.SessionKey))
             {
                 _sayIntentionsRuntime.BeginCommunicationSession(flight.SessionKey, communications);
@@ -13089,6 +13090,7 @@ internal sealed partial class CopilotService : Form
                         + communication.OutgoingMessage.Trim());
                     CaptureSayIntentionsPushbackDirection(communication);
                     CaptureSayIntentionsApproach(communication);
+                    ObserveFullFlightSayIntentionsInstruction(flight, communication.OutgoingMessage);
                 }
 
                 if (change.OutgoingChanged || change.IncomingChanged)
@@ -14717,6 +14719,8 @@ internal sealed partial class CopilotService : Form
             return;
         }
 
+        if (pendingStepId == "captain-pushback-clearance")
+            CaptureSayIntentionsPushbackDirection(communication);
         AppendDashboardLog(
             SayIntentionsAtcResponseClassifier.VerificationMessage(pendingStepId));
         if (_fullFlightDeparture != null)
@@ -15719,6 +15723,8 @@ internal sealed partial class CopilotService : Form
     private void BeginAutomatedSayIntentionsAtcStep()
     {
         var step = _procedureRunner.CurrentStep;
+        if (step?.Id == "fo-taxi-clearance" && _fullFlightTaxi != null
+            || step?.Id == "fo-takeoff-clearance" && _fullFlightAirborne != null) return;
         if (step == null || !IsSayIntentionsAtcStep(step.Id))
         {
             return;
@@ -15735,6 +15741,7 @@ internal sealed partial class CopilotService : Form
 
     private async Task HandleConfirmButtonAsync()
     {
+        if (_fullFlightSayIntentionsRequestInProgress) return;
         var step = _procedureRunner.CurrentStep;
         if (_fullFlightDeparture != null && step?.Id == "captain-pushback-clearance"
             && _state != null && FullFlightPushbackClearanceBlocker(_state) is { } blocker)
@@ -19099,6 +19106,7 @@ internal sealed partial class CopilotService : Form
                 }
             }
             _sayIntentionsCancellation.Cancel();
+            _gsxPushbackAudio.Dispose();
             ReleaseGsxRemoteControl();
             _automation.Dispose();
             StopReplay();

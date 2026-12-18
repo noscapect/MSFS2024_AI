@@ -13,13 +13,14 @@ namespace Msfs2024Ai.Copilot;
 internal sealed partial class CopilotService
 {
     private A320PushbackSession? _fullFlightPushback;
+    private readonly GsxPushbackAudio _gsxPushbackAudio = new();
     private string? _fullFlightPushbackStartStatus;
     private A320PushbackSession? _frozenGsxTugPosition;
 
     private bool CanRecoverAttachedGsxTug(AircraftState state, DateTime now) =>
         UseGsxForFullFlightPushback(state)
         && (!_gsx.Snapshot.RemoteControlActive || _gsx.Snapshot.OwnsRemoteControl)
-        && state.AtcClearedIfr && !state.SayIntentionsAtcActive
+        && HasFullFlightIfr(state)
         && _frozenGsxTugPosition is { } position && now - position.StartedUtc >= TimeSpan.FromSeconds(3)
         && position.DisplacementMeters(state) <= 0.5
         && (A320PushbackSession.IsFrozenGsxTugAtStand(state)
@@ -151,6 +152,8 @@ internal sealed partial class CopilotService
         ClearFullFlightDeparturePreparation();
         try
         {
+            if (push.UseGsx && state.SayIntentionsAtcActive)
+                _gsxPushbackAudio.Mute(now);
             if (CanResumeParkedGsxPushback(state))
             {
                 if (!_gsx.ClaimRemoteControl(now))
@@ -193,6 +196,10 @@ internal sealed partial class CopilotService
             _frozenGsxTugPosition = new A320PushbackSession(useGsx: true, state, now);
 
         if (_fullFlightPushback is not { } push) return;
+        if (push.UseGsx && state.SayIntentionsAtcActive)
+            _gsxPushbackAudio.Mute(now);
+        else
+            _gsxPushbackAudio.Dispose();
         if (!state.IsA320NeoV2 || !state.OnGround || !state.BeaconOn || !state.RequiredDoorsClosed
             || state.ForwardTaxiDetected && state.GroundSpeedKnots > 1 && (!push.UseGsx || !state.GsxPushbackFrozen)
             || !BothEnginesStartStabilized(state) && (!state.ApuAvailable || !state.ApuBleedOn || state.ExternalPowerOn))
@@ -484,6 +491,7 @@ internal sealed partial class CopilotService
         var push = _fullFlightPushback;
         if (push == null) return;
         _fullFlightPushback = null;
+        _gsxPushbackAudio.Dispose();
         if (abort && push.EngineFlowStarted)
             _procedureRunner.Pause();
         try

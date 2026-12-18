@@ -44,6 +44,8 @@ internal sealed partial class CopilotService
         public bool TakeoffPerformanceVerified;
         public A320TaxiController? LineupController;
         public A320TabletLoading.TakeoffAuthority? Authority;
+        public string? SayIntentionsSession;
+        public bool RequestedSayIntentionsLanding;
         public bool RequestedClearance, ControlsOwned, ClimbDetentCommanded, TakeoffCommitted;
         public bool RotationStarted, BarometersVerified;
         public bool ResumedInFlight;
@@ -94,7 +96,7 @@ internal sealed partial class CopilotService
 
     private bool CanStartFullFlightTakeoff(AircraftState state, DateTime now) =>
         CanOwnTaxi(state) && state.GsxDepartureState is not (4 or 5) && state.ParkingBrakeSet
-        && Math.Abs(state.GroundSpeedKnots) <= 0.5 && state.AtcClearedIfr && !state.SayIntentionsAtcActive
+        && Math.Abs(state.GroundSpeedKnots) <= 0.5 && HasFullFlightIfr(state)
         && _completedProcedureIds.Contains(A320ProcedureLibrary.AfterStartAndTaxi.Id)
         && !_completedProcedureIds.Contains(A320ProcedureLibrary.TakeoffAndClimb.Id)
         && _procedureSession.ActiveFlightPlan is { } plan
@@ -117,7 +119,7 @@ internal sealed partial class CopilotService
 
     private bool CanResumeFullFlightAirborne(AircraftState state, DateTime now) =>
         state.IsA320NeoV2 && !state.OnGround && state.Engine1Running && state.Engine2Running
-        && state.AtcClearedIfr && !state.SayIntentionsAtcActive && state.FlapsAtDetent(0)
+        && HasFullFlightIfr(state) && state.FlapsAtDetent(0)
         && _completedProcedureIds.Contains(A320ProcedureLibrary.BeforeTakeoff.Id)
         && _procedureSession.ActiveFlightPlan is { CruiseAltitudeFeet: > 0, GeneratedUtc: { } generated } plan
         && generated >= now.AddHours(-24) && A320NativeSimBrief.MatchesTabletAirports(state, plan);
@@ -213,7 +215,8 @@ internal sealed partial class CopilotService
     private void AdvanceOwnedDeparture(FullFlightAirborne flight, AircraftState state, DateTime now)
     {
         var data = flight.Sensors;
-        if (!state.IsA320NeoV2 || state.SayIntentionsAtcActive || !state.RequiredDoorsClosed
+        if (!state.IsA320NeoV2 || !state.RequiredDoorsClosed
+            || flight.SayIntentionsSession is { } session && _sayIntentionsRuntime.Flight?.SessionKey != session
             || !state.Engine1Running || !state.Engine2Running
             || _procedureRunner.Status == ProcedureStatus.Failed)
         {
@@ -224,7 +227,7 @@ internal sealed partial class CopilotService
         if (flight.Stage == DepartureStage.Rejoining)
         {
             if (flight.LastFrame == default && now - flight.Since <= TimeSpan.FromSeconds(8)) return;
-            if (flight.LastFrame == default || !state.AtcClearedIfr || !data.CanResumeManagedFlight)
+            if (flight.LastFrame == default || !HasFullFlightIfr(state) || !data.CanResumeManagedFlight)
             {
                 StopAirborneAutomation(flight, "Airborne resume requires live AP1, managed heading, clean flaps and IFR clearance.");
                 return;
@@ -237,7 +240,9 @@ internal sealed partial class CopilotService
             flight.V1 = data.V1;
             flight.Vr = data.Vr;
             flight.V2 = data.V2;
-            SetDepartureStage(flight, DepartureStage.Managed, "Reconnecting to built-in ATC.", now);
+            flight.SayIntentionsSession = state.SayIntentionsAtcActive ? _sayIntentionsRuntime.Flight?.SessionKey : null;
+            SetDepartureStage(flight, DepartureStage.Managed, flight.SayIntentionsSession == null
+                ? "Reconnecting to built-in ATC." : "Monitoring SayIntentions ATC.", now);
             if (flight.DestinationSubmitted)
             {
                 _procedureRunner.Restore(A320AirborneFlows.ApproachAndLanding, _savedArrivalStep, state);
@@ -247,7 +252,10 @@ internal sealed partial class CopilotService
                 StartProcedure(_completedProcedureIds.Contains(A320ProcedureLibrary.TakeoffAndClimb.Id)
                     ? A320AirborneFlows.Cruise : A320AirborneFlows.TakeoffAndClimb);
             flight.TakeoffCommitted = flight.RotationStarted = true;
-            _ = ResumeFullFlightAirborneAtcAsync(flight);
+            if (flight.SayIntentionsSession == null)
+                _ = ResumeFullFlightAirborneAtcAsync(flight);
+            else
+                flight.ClearedAltitude = new A320TabletLoading.AltitudeClearance(flight.AppliedAltitude, flight.DescentStarted);
             return;
         }
         if (flight.LastFrame == default) return;
@@ -265,7 +273,7 @@ internal sealed partial class CopilotService
 
         if (flight.Stage == DepartureStage.Holding)
         {
-            if (!CanOwnTaxi(state) || !state.AtcClearedIfr || data.ParkingBrake == 0 || data.GroundSpeed > 0.5 || !data.Idle)
+            if (!CanOwnTaxi(state) || !HasFullFlightIfr(state) || data.ParkingBrake == 0 || data.GroundSpeed > 0.5 || !data.Idle)
             {
                 StopAirborneAutomation(flight, "Takeoff preparation requires the parking brake set, idle thrust and IFR clearance.");
                 return;
@@ -426,7 +434,8 @@ internal sealed partial class CopilotService
     {
         if (flight.RequestedClearance) return;
         flight.RequestedClearance = true;
-        flight.Status = $"Verifying MSFS Tower takeoff clearance for runway {flight.Plan.OriginRunway}.";
+        flight.SayIntentionsSession = _state?.SayIntentionsAtcActive == true ? _sayIntentionsRuntime.Flight?.SessionKey : null;
+        flight.Status = $"Verifying {(flight.SayIntentionsSession == null ? "MSFS Tower" : "SayIntentions")} takeoff clearance for runway {flight.Plan.OriginRunway}.";
         _ = GetFullFlightTakeoffClearanceAsync(flight);
     }
 
@@ -458,7 +467,19 @@ internal sealed partial class CopilotService
             var tablet = A320TabletLoading.FromPlan(flight.Plan)
                 ?? throw new InvalidOperationException("The active SimBrief plan is incomplete.");
             var token = flight.Cancellation.Token;
-            var clearance = await tablet.RequestTakeoffAsync(flight.Plan.OriginRunway, token);
+            var clearance = flight.SayIntentionsSession is { } session
+                ? await RequestFullFlightSayIntentionsClearanceAsync(flight.Plan,
+                    "Report ready at the departure runway holding point and request takeoff clearance.",
+                    text =>
+                    {
+                        if (A320TabletLoading.ReadTakeoffRunway(text) is not { } runway) return null;
+                        if (runway != flight.Plan.OriginRunway)
+                            throw new InvalidOperationException($"SayIntentions cleared runway {runway}, but the FMGS is prepared for {flight.Plan.OriginRunway}.");
+                        var initialAltitude = A320TabletLoading.ReadClimbAltitude(text) ?? _sayIntentionsInitialAltitude
+                            ?? throw new InvalidOperationException("SayIntentions takeoff clearance received without a verified initial climb altitude.");
+                        return new A320TabletLoading.TakeoffAuthority(session, runway, initialAltitude);
+                    }, token)
+                : await tablet.RequestTakeoffAsync(flight.Plan.OriginRunway, token);
             if (_fullFlightAirborne != flight || flight.Stage != DepartureStage.Holding) return;
             if (Math.Abs(flight.Sensors.SelectedAltitude - clearance.InitialAltitude) > 50)
                 await tablet.SetClearedAltitudeAsync(clearance.InitialAltitude, token);
@@ -468,6 +489,7 @@ internal sealed partial class CopilotService
             flight.AppliedAltitude = clearance.InitialAltitude;
             _takeoffClearanceReceived = true;
             AppendDashboardLog($"Full Flight verified takeoff clearance for runway {clearance.Runway} and initial altitude {clearance.InitialAltitude:N0} ft.");
+            if (flight.SayIntentionsSession != null) return;
             await tablet.MonitorAirborneAtcAsync(clearance,
                 altitude => Volatile.Write(ref flight.ClearedAltitude, altitude),
                 instruction => Volatile.Write(ref flight.AtcError, $"ATC issued an instruction outside Full Flight's managed departure: {instruction}"),
@@ -479,7 +501,7 @@ internal sealed partial class CopilotService
         {
             if (_fullFlightAirborne != flight || flight.Stage == DepartureStage.Stopping) return;
             AppLog.Write($"Full Flight departure ATC: {ex}");
-            StopAirborneAutomation(flight, ex is InvalidOperationException ? ex.Message : "Could not verify MSFS Tower or departure ATC.");
+            StopAirborneAutomation(flight, ex is InvalidOperationException ? ex.Message : "Could not verify takeoff clearance from the active ATC provider.");
         }
     }
 

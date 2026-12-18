@@ -43,8 +43,8 @@ internal sealed partial class A320TabletLoading
         ReadAltitude(message, @"(?:climb(?:\s+and\s+maintain|\s+to)?|maintain)");
 
     internal static int? ReadDescentAltitude(string message) =>
-        IsExpectedDescent(message) ? null
-            : ReadAltitude(message, @"descend(?:\s+and\s+maintain|\s+to)");
+        IsExpectedDescent(message) || Regex.IsMatch(message, @"\b(?:do not|unable to|not cleared to)\s+descend\b", RegexOptions.IgnoreCase)
+            ? null : ReadAltitude(message, @"descend(?:\s+and\s+maintain|\s+to)?");
 
     internal static int? ReadArrivalAltitude(string message, int currentClearance)
     {

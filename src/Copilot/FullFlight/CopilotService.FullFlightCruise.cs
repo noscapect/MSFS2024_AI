@@ -260,11 +260,16 @@ internal sealed partial class CopilotService
     private void SuperviseManagedSpeed(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
     {
         var monitor = flight.SpeedSupervisor;
-        var action = monitor.Update(data, now, flight.AtcSpeedSelected);
+        var action = monitor.Update(data, now, flight.AtcSpeedSelected, flight.LimitingClimbSpeed);
         if (action == A320SpeedSupervisor.Action.ManagedSpeed)
             SendA320FlightCommand("1 (>L:INI_FCU_MANAGED_SPEED_BUTTON)");
         else if (action == A320SpeedSupervisor.Action.EngageThrust)
+        {
+            AppendDashboardLog($"Full Flight commanded A/THR engagement (attempt {monitor.ThrustEngagementAttempts}). Waiting for an active readback with both levers in CLB.");
             SendInputEventPulse(999117852875246051UL); // AIRLINER_FCU_SEL_ATHR
+        }
+        if (monitor.ThrustEngagementVerified)
+            AppendDashboardLog("Full Flight verified A/THR active with both thrust levers in CLB.");
         if (monitor.Report || action != A320SpeedSupervisor.Action.None)
             AppendDashboardLog($"Full Flight speed: {action}, managed dot/dashes {data.SpeedDot}/{data.SpeedDashed}, native AT/light {data.NativeAtOn}/{data.NativeAthrLight}, generic A/THR active/armed {data.AutoThrottleActive}/{data.AutoThrottleArmed}, CLB {data.ClimbDetent}, IAS {data.Ias:F0}, target {data.SelectedSpeed:F0}, thrust protection {monitor.Limiting}.");
     }
@@ -285,7 +290,7 @@ internal sealed partial class CopilotService
             && A320ClimbSpeed.NeedsProtection(data.Ias, flight.V2, data.FlapLimit, flight.LimitingClimbSpeed);
         if (protect && !flight.LimitingClimbSpeed)
         {
-            AppendDashboardLog($"Full Flight limiting thrust with flaps or slats extended at {data.Ias:F0} kt.");
+            AppendDashboardLog($"Full Flight limiting thrust at {data.Ias:F0} kt. Flap handle {data.FlapHandle:F2}, slats {data.LeftSlat:F3}/{data.RightSlat:F3}, flaps {data.LeftFlap:F3}/{data.RightFlap:F3}.");
             flight.ClimbDetentCommanded = true;
             flight.LastClimbCommand = default;
         }

@@ -31,7 +31,7 @@ public sealed class A320SpeedSupervisorTests
     }
 
     [TestMethod]
-    public void NativeThrustOverridesGenericZerosAndInitialEngagementIsBounded()
+    public void NativeThrustOverridesGenericZerosAndUnconfirmedCommandsAreRetried()
     {
         var control = new A320SpeedSupervisor();
         var data = Cruise();
@@ -39,7 +39,7 @@ public sealed class A320SpeedSupervisorTests
         data.Ap1Light = 1;
         var now = DateTime.UtcNow;
         for (int i = 0; i <= 16; i++)
-            Assert.AreEqual(i == 4 ? Command.EngageThrust : Command.None, control.Update(data, now.AddSeconds(i)));
+            Assert.AreEqual(i >= 4 && i % 4 == 0 ? Command.EngageThrust : Command.None, control.Update(data, now.AddSeconds(i)));
         data.NativeAtOn = data.NativeAthrLight = 1;
         data.SpeedDot = 0;
         for (int i = 17; i < 22; i++)
@@ -71,6 +71,39 @@ public sealed class A320SpeedSupervisorTests
         data.AutoThrottleActive = 1;
         Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(13)));
         Assert.IsTrue(control.Report);
+    }
+
+    [TestMethod]
+    public void RecoveryWaitsForClbAndConfirmsActiveThrustAfterARetry()
+    {
+        var control = new A320SpeedSupervisor();
+        var data = Cruise();
+        var now = DateTime.UtcNow;
+        data.AutoThrottleActive = 0;
+        data.NativeAtOn = data.NativeAthrLight = 1;
+        control.Update(data, now);
+        data.NativeAtOn = data.NativeAthrLight = 0;
+        data.Throttle1 = 50;
+        Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(1), climbThrustLimited: true));
+        data.Throttle1 = 75;
+        Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(2), climbThrustLimited: true));
+        Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(3)));
+        Assert.AreEqual(Command.EngageThrust, control.Update(data, now.AddSeconds(4)));
+        Assert.AreEqual(1, control.ThrustEngagementAttempts);
+        Assert.IsFalse(control.ThrustEngagementVerified);
+        for (var second = 5; second < 8; second++)
+            Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(second)));
+        Assert.AreEqual(Command.EngageThrust, control.Update(data, now.AddSeconds(8)));
+        Assert.AreEqual(2, control.ThrustEngagementAttempts);
+        data.NativeAthrLight = 1;
+        Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(9)));
+        Assert.IsFalse(control.ThrustEngagementVerified, "The button light alone does not confirm active thrust.");
+        data.NativeAtOn = 1;
+        Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(10)));
+        Assert.IsTrue(control.ThrustEngagementVerified);
+        Assert.AreEqual(0, control.ThrustEngagementAttempts);
+        Assert.AreEqual(Command.None, control.Update(data, now.AddSeconds(11)));
+        Assert.IsFalse(control.ThrustEngagementVerified);
     }
 
     [TestMethod]

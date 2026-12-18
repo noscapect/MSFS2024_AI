@@ -7,12 +7,15 @@ internal sealed class A320SpeedSupervisor
     internal enum Action { None, ManagedSpeed, EngageThrust }
     private DateTime _last, _nextSpeed, _nextThrust, _sample;
     private DateTime? _selectedSince, _offSince;
-    private bool _seenThrust, _managed, _active, _armed, _initialAttempt;
+    private bool _seenThrust, _managed, _active, _armed;
     private double _sampleSpeed;
     public bool Limiting { get; private set; }
     public bool Report { get; private set; }
+    public int ThrustEngagementAttempts { get; private set; }
+    public bool ThrustEngagementVerified { get; private set; }
 
-    internal Action Update(A320FlightSensors data, DateTime now, bool speedRestricted = false)
+    internal Action Update(A320FlightSensors data, DateTime now, bool speedRestricted = false,
+        bool climbThrustLimited = false)
     {
         var managed = data.SpeedDot == 1 && data.SpeedDashed == 1;
         var active = data.NativeAtOn == 1 || data.AutoThrottleActive == 1;
@@ -23,6 +26,7 @@ internal sealed class A320SpeedSupervisor
         _active = active;
         _armed = armed;
         _last = now;
+        ThrustEngagementVerified = false;
         if (gap)
         {
             _selectedSince = _offSince = null;
@@ -31,10 +35,18 @@ internal sealed class A320SpeedSupervisor
         if (data.OnGround != 0 || data.ApproachArmed || data.LocalizerCaptured != 0 || data.GlideSlopeCaptured != 0)
         {
             _selectedSince = _offSince = null;
+            ThrustEngagementAttempts = 0;
+            _nextThrust = default;
             Limiting = false;
             return Action.None;
         }
         _seenThrust |= active || armed;
+        if (active && ThrustEngagementAttempts > 0 && data.ClimbDetent && !climbThrustLimited)
+        {
+            ThrustEngagementVerified = true;
+            ThrustEngagementAttempts = 0;
+            _nextThrust = default;
+        }
         var stable = data.Agl >= 1500 && data.FlapsClean && Math.Abs(data.VerticalSpeed) < 600;
         var limit = (managed || speedRestricted) && data.SelectedSpeed is >= 220 and <= 340
             ? Math.Min(335, data.SelectedSpeed + 15) : 335;
@@ -53,15 +65,15 @@ internal sealed class A320SpeedSupervisor
         else _selectedSince ??= now;
 
         if (data.NativeAtOn != 0 || data.NativeAthrLight != 0 || data.AutoThrottleActive != 0 || data.AutoThrottleArmed != 0
-            || (!_seenThrust && (_initialAttempt || !data.Ap1Engaged || (!managed && !speedRestricted)))
-            || !data.ClimbDetent || data.Agl < 1000 || Limiting)
+            || (!_seenThrust && (!data.Ap1Engaged || (!managed && !speedRestricted)))
+            || !data.ClimbDetent || data.Agl < 1000 || Limiting || climbThrustLimited)
             _offSince = null;
         else _offSince ??= now;
 
         if (_offSince is DateTime off && now - off >= TimeSpan.FromSeconds(_seenThrust ? 1 : 4) && now >= _nextThrust)
         {
-            _initialAttempt = true;
-            _nextThrust = now.AddSeconds(10);
+            ThrustEngagementAttempts++;
+            _nextThrust = now.AddSeconds(4);
             _nextSpeed = now.AddSeconds(1);
             return Action.EngageThrust;
         }

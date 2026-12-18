@@ -52,6 +52,24 @@ internal sealed partial class CopilotService
         if (!string.Equals(flight.OriginIcao, plan.OriginIcao, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(flight.DestinationIcao, plan.DestinationIcao, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The SayIntentions flight airports differ from the active SimBrief plan.");
+        if (typeof(T) == typeof(A320TaxiClearance))
+        {
+            var history = await _sayIntentionsClient.GetCommunicationsAsync(flight, token);
+            var now = DateTimeOffset.UtcNow;
+            var pushback = SayIntentionsAtcResponseClassifier.FindRecentClearance("captain-pushback-clearance",
+                history, 0, now, TimeSpan.FromMinutes(30));
+            if (pushback != null)
+            {
+                var latest = SayIntentionsAtcResponseClassifier.FindRecentClearance("fo-taxi-clearance",
+                    history, pushback.Id, now, TimeSpan.FromMinutes(10));
+                if (latest != null && !RejectedSayIntentionsInstruction(latest.OutgoingMessage)
+                    && parse(latest.OutgoingMessage) is { } existing)
+                {
+                    AppendDashboardLog("Full Flight reused the SayIntentions taxi clearance issued after pushback.");
+                    return existing;
+                }
+            }
+        }
         if (!await EnsureSayIntentionsCopilotModeAsync(flight, token, desiredOverride: true))
             throw new InvalidOperationException("SayIntentions did not accept the First Officer handoff.");
 

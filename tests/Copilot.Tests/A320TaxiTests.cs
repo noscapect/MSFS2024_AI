@@ -8,6 +8,17 @@ namespace Copilot.Tests;
 public sealed class A320TaxiTests
 {
     [TestMethod]
+    public void SayIntentionsBrusselsClearanceStopsAtEchoSix()
+    {
+        var clearance = A320TabletLoading.ParseSayIntentionsTaxiClearance(
+            "Taxi to holding point runway 19 via Inner Four, Inner Five, Inner Six, Echo Six, Foxtrot Five, Whiskey Four, Whiskey Four One; hold short of runway 19 at Echo Six.");
+        Assert.IsNotNull(clearance);
+        Assert.AreEqual("19", clearance.Runway);
+        Assert.AreEqual("E6", clearance.HoldTaxiway);
+        CollectionAssert.AreEqual(new[] { "INN4", "INN5", "INN6", "E6" }, clearance.Taxiways.ToArray());
+    }
+
+    [TestMethod]
     public void SayIntentionsTaxiRouteKeepsTheAssignedRunwayAndRejectsCrossings()
     {
         var clearance = A320TabletLoading.ParseSayIntentionsTaxiClearance(
@@ -150,6 +161,35 @@ public sealed class A320TaxiTests
         Assert.IsTrue(stop.AtHold);
         Assert.AreEqual(1.0, stop.Brake);
         Assert.IsNotNull(driver.Update(new TaxiPosition(20, 175), 0, 2, 2, now).Error);
+    }
+
+    [TestMethod]
+    public void ReconcilesSceneryAliasesAndMultipleShortTaxiwayLinks()
+    {
+        var nodes = new Dictionary<int, TaxiNode>
+        {
+            [0] = new(new TaxiPosition(0, 0), 1),
+            [1] = new(new TaxiPosition(0, 50), 1),
+            [2] = new(new TaxiPosition(0, 85), 1),
+            [3] = new(new TaxiPosition(0, 125), 1),
+            [4] = new(new TaxiPosition(0, 200), 2)
+        };
+        var edges = new[]
+        {
+            new TaxiEdge(0, 1, 25, "IN4", false, ""),
+            new TaxiEdge(1, 2, 25, "", false, ""),
+            new TaxiEdge(2, 3, 25, "LINK", false, ""),
+            new TaxiEdge(3, 4, 25, "A6", false, "")
+        };
+        var runway = new TaxiRunway(new TaxiPosition(500, 300), 90, 1000, 45, "09", "27");
+        var clearance = new A320TaxiClearance("09", new[] { "INN4", "A6" }, "A6");
+        var route = A320TaxiRoute.Plan(new TaxiPosition(0, 5), 0, nodes, edges, new[] { runway }, clearance,
+            out var reason, pavedStart: true);
+        Assert.IsNotNull(route, reason);
+        Assert.AreEqual(176.0, route!.Legs.Last().End.North, 0.01);
+        edges[2] = edges[2] with { Runway = true };
+        Assert.IsNull(A320TaxiRoute.Plan(new TaxiPosition(0, 5), 0, nodes, edges, new[] { runway },
+            clearance, out _, pavedStart: true));
     }
 
     [TestMethod]

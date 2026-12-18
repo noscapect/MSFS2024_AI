@@ -14653,6 +14653,8 @@ internal sealed partial class CopilotService : Form
         CancellationToken cancellationToken)
     {
         var currentStepId = _procedureRunner.CurrentStep?.Id;
+        if (currentStepId == "fo-taxi-clearance" && _fullFlightTaxi != null
+            || currentStepId == "fo-takeoff-clearance" && _fullFlightAirborne != null) return false;
         if (!IsSayIntentionsAtcStep(currentStepId)
             || _procedureRunner.Status is not (ProcedureStatus.WaitingForManualAction
                 or ProcedureStatus.WaitingForVerification))

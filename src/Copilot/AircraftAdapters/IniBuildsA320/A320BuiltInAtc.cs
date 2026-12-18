@@ -65,12 +65,61 @@ internal sealed partial class A320TabletLoading
     internal static A320TaxiClearance? ParseSayIntentionsTaxiClearance(string message)
     {
         if (Regex.IsMatch(message, @"\b(?:cross|hold position|give way|behind)\b", RegexOptions.IgnoreCase)) return null;
-        var normalized = Regex.Replace(message,
-            @"\btaxi\s+to\s+(runway\s+\d{1,2}\s*(?:left|right|center|centre|[LRC])?)\s+via\s+(?:taxiways?\s+)?",
-            "taxi to and hold short of $1 via taxiways ", RegexOptions.IgnoreCase);
-        normalized = Regex.Replace(normalized, @"\s*,?\s*\bhold short(?: of runway\s+\d{1,2}\s*(?:left|right|center|centre|[LRC])?)?(?=[.!?]|$)", ".",
-            RegexOptions.IgnoreCase);
-        return ParseDepartureTaxiClearance(normalized);
+        const string runwayPattern = @"runway\s+\d{1,2}(?:\s*(?:left|right|center|centre|[LRC])\b)?";
+        var assignment = Regex.Match(message,
+            @"\btaxi\s+(?:to(?: and hold short of)?\s+)(?:the\s+)?(?:holding point\s+(?:for\s+)?)?"
+            + "(?<runway>" + runwayPattern + @")\s+via\s+(?:taxiways?\s+)?(?<route>[^.;!?]+)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!assignment.Success || ReadRunway(assignment.Groups["runway"].Value) is not { } runway) return null;
+        var hold = Regex.Match(message, @"\bhold short of\s+(?<runway>" + runwayPattern
+            + @")(?:\s+at\s+(?:taxiway\s+)?(?<taxiway>[^.;!?]+))?",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (hold.Success && ReadRunway(hold.Groups["runway"].Value) != runway) return null;
+
+        var routeText = assignment.Groups["route"].Value;
+        routeText = Regex.Split(routeText, @"\bhold short\b", RegexOptions.IgnoreCase)[0].TrimEnd(' ', ',');
+        var route = Regex.Split(routeText, @"\s*,\s*|\s+and\s+", RegexOptions.IgnoreCase)
+            .SelectMany(part => Regex.IsMatch(part.Trim(), @"^(?:[A-Z]\d*\s+)+[A-Z]\d*$", RegexOptions.IgnoreCase)
+                ? Regex.Split(part.Trim(), @"\s+") : new[] { part })
+            .Select(DecodeSayIntentionsTaxiway).ToList();
+        if (route.Count == 0 || route.Any(name => name == null)) return null;
+        string? holdTaxiway = null;
+        if (hold.Groups["taxiway"].Success)
+        {
+            holdTaxiway = DecodeSayIntentionsTaxiway(hold.Groups["taxiway"].Value);
+            if (holdTaxiway == null) return null;
+            var index = route.IndexOf(holdTaxiway);
+            if (index >= 0) route.RemoveRange(index + 1, route.Count - index - 1);
+            else route.Add(holdTaxiway);
+        }
+        return new A320TaxiClearance(runway, route.Select(name => name!).ToArray(), holdTaxiway);
+    }
+
+    private static readonly string[] TaxiPhonetics = ("ALFA BRAVO CHARLIE DELTA ECHO FOXTROT GOLF HOTEL INDIA JULIETT KILO LIMA "
+        + "MIKE NOVEMBER OSCAR PAPA QUEBEC ROMEO SIERRA TANGO UNIFORM VICTOR WHISKEY XRAY YANKEE ZULU").Split(' ');
+    private static readonly string[] TaxiDigits = "ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE".Split(' ');
+
+    private static string? DecodeSayIntentionsTaxiway(string text)
+    {
+        var words = Regex.Split(text.Trim().ToUpperInvariant().Replace("X-RAY", "XRAY"), @"\s+");
+        var prefix = words[0] switch
+        {
+            "INNER" => "INN",
+            "OUTER" => "OUT",
+            "ALPHA" => "A",
+            "JULIET" => "J",
+            _ => Array.IndexOf(TaxiPhonetics, words[0]) is var index && index >= 0
+                ? ((char)('A' + index)).ToString() : words[0]
+        };
+        if (!Regex.IsMatch(prefix, @"\A[A-Z][A-Z0-9]{0,5}\z")) return null;
+        foreach (var word in words.Skip(1))
+        {
+            var digit = Array.IndexOf(TaxiDigits, word);
+            if (digit >= 0) prefix += digit;
+            else if (Regex.IsMatch(word, @"\A[0-9]{1,3}\z")) prefix += word;
+            else return null;
+        }
+        return prefix.Length <= 6 && prefix is not ("HOLD" or "THEN" or "CONTACT" or "AND") ? prefix : null;
     }
 
     internal static A320TaxiClearance? ParseDepartureTaxiClearance(string message)

@@ -97,7 +97,8 @@ internal sealed class A320TaxiFacilities
 
     private TaxiEdge[] TaxiEdges() => _edges.Where(edge => edge.Type is 1 or 2 or 4)
         .Select(edge => new TaxiEdge(edge.Start, edge.End, edge.Width,
-            _names.TryGetValue(edge.NameIndex, out var label) ? label.ToUpperInvariant() : "",
+            _names.TryGetValue(edge.NameIndex, out var label)
+                ? string.Concat(label.Where(character => !char.IsWhiteSpace(character))).ToUpperInvariant() : "",
             edge.Type == 2, RunwayName(edge.RunwayNumber, edge.Designator))).ToArray();
 
     private TaxiRunway[] RunwayGeometry() => _runways.Select(runway =>

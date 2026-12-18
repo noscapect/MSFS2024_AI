@@ -23,7 +23,7 @@ internal readonly record struct TaxiPosition(double East, double North)
     }
 }
 
-internal sealed record A320TaxiClearance(string Runway, IReadOnlyList<string> Taxiways);
+internal sealed record A320TaxiClearance(string Runway, IReadOnlyList<string> Taxiways, string? HoldTaxiway = null);
 internal readonly record struct TaxiNode(TaxiPosition Position, int Type)
 {
     public bool RunwayHoldShort => Type is 2 or 5;
@@ -62,7 +62,8 @@ internal readonly record struct TaxiRunway(TaxiPosition Center, double Heading, 
 internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs, TaxiPosition HoldLine,
     bool StartsOutsideTaxiway = false)
 {
-    private readonly record struct Step(int From, int Node, int Taxiway, bool Connector = false);
+    private readonly record struct Step(int From, int Node, int Taxiway, int ConnectorMeters = 0);
+    private const int MaximumTaxiwayConnectorMeters = 180;
 
     public A320TaxiRoute? RemainingFrom(TaxiPosition position, double heading)
     {
@@ -96,8 +97,19 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
         error = "The airport scenery did not supply the cleared runway and named taxiways.";
         var runway = runways.FirstOrDefault(item => item.Primary == clearance.Runway || item.Secondary == clearance.Runway);
         if (!(runway.Length > 0) || nodes.Count == 0 || clearance.Taxiways.Count == 0) return null;
+        var sceneryNames = new HashSet<string>(edges.Where(edge => !edge.Runway).Select(edge => edge.Name), StringComparer.Ordinal);
+        IReadOnlyList<string> names = clearance.Taxiways.Select(name => ResolveTaxiwayName(name, sceneryNames)).ToArray();
+        var missing = names.FirstOrDefault(name => !sceneryNames.Contains(name));
+        if (missing != null)
+        {
+            error = $"Taxiway {missing} from the clearance is missing from this airport's MSFS scenery.";
+            return null;
+        }
+        var holdTaxiway = clearance.HoldTaxiway == null ? null : ResolveTaxiwayName(clearance.HoldTaxiway, sceneryNames);
         var threshold = runway.Threshold(clearance.Runway);
         var holds = new HashSet<int>(nodes.Where(pair => pair.Value.HoldShort
+            && (holdTaxiway == null || edges.Any(edge => edge.Name == holdTaxiway
+                && (edge.Start == pair.Key || edge.End == pair.Key)))
             && (requireRunwayEntry
                 ? runway.IsDepartureHold(pair.Value.Position, clearance.Runway)
                 : runway.Distance(pair.Value.Position) is > 5 and <= 170
@@ -122,7 +134,6 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             .Where(e => !e.Runway && e.Width >= 10 && nodes.ContainsKey(e.Start) && nodes.ContainsKey(e.End))
             .SelectMany(e => new[] { e, e with { Start = e.End, End = e.Start } })
             .ToLookup(e => e.Start));
-        var names = clearance.Taxiways;
         // A scenery junction can carry the connecting lane's name only on
         // a branch. Count the junction without driving down that branch and back.
         int AdvanceAtJunction(int node, int index, string name)
@@ -162,7 +173,7 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
                 index = 1;
             // GSX can leave the aircraft on a named apron lane just beside
             // the start of the clearance. Only use it to reach the first name.
-            if (allowApronConnector && index < -1 && !clearance.Taxiways.Contains(edge.Name)
+            if (allowApronConnector && index < -1 && !names.Contains(edge.Name)
                 && (aircraft - nodes[edge.End].Position).Length <= 70)
                 index = -1;
             if (index < -1) continue;
@@ -238,29 +249,29 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
             foreach (var edge in adjacency[step.Node])
             {
                 var next = AdvanceAtJunction(step.Node, step.Taxiway, edge.Name);
-                if (step.Connector && next != step.Taxiway + 1) continue;
-                double penalty = 0;
-                // Permit a short mapped intersection link between two cleared
-                // names only when the very next edge can enter the next name.
+                var leg = new TaxiLeg(nodes[edge.Start].Position, nodes[edge.End].Position, edge.Width);
+                var connectorMeters = 0;
+                // Scenery can split a junction into several named or unnamed
+                // links. They may only bridge consecutive cleared taxiways.
                 if (allowApronConnector && next < -1 && step.Taxiway >= 0 && step.Taxiway + 1 < names.Count
-                    && !step.Connector && !names.Contains(edge.Name)
-                    && (nodes[edge.End].Position - nodes[edge.Start].Position).Length <= 55
-                    && adjacency[edge.End].Any(e => e.Name == names[step.Taxiway + 1]))
+                    && !names.Contains(edge.Name))
                 {
+                    connectorMeters = step.ConnectorMeters + (int)Math.Ceiling(leg.Length);
+                    if (connectorMeters > MaximumTaxiwayConnectorMeters || nodes[edge.End].RunwayHoldShort) continue;
                     next = step.Taxiway;
-                    penalty = 100;
                 }
+                if (step.ConnectorMeters > 0 && connectorMeters == 0 && next != step.Taxiway + 1) continue;
                 if (allowApronConnector && step.Taxiway == -1)
                 {
-                    if (next < -1 && !clearance.Taxiways.Contains(edge.Name)) next = -1;
+                    if (next < -1 && !names.Contains(edge.Name)) next = -1;
                     if (next == -1 && (first.Key + (nodes[edge.End].Position - nodes[edge.Start].Position).Length > 90
                         || (aircraft - nodes[edge.End].Position).Length > 70)) continue;
                 }
                 if (next < -1) continue;
-                var leg = new TaxiLeg(nodes[edge.Start].Position, nodes[edge.End].Position, edge.Width);
                 var turn = Math.Abs(TaxiPosition.Turn((legs[step].Leg.End - legs[step].Leg.Start).Bearing, (leg.End - leg.Start).Bearing));
                 if (turn > 135) continue;
-                Visit(new Step(edge.Start, edge.End, next, Connector: penalty > 0), step, leg, first.Key + leg.Length + turn * 0.2 + penalty);
+                var penalty = connectorMeters == 0 ? 0 : leg.Length + (step.ConnectorMeters == 0 ? 100 : 0);
+                Visit(new Step(edge.Start, edge.End, next, connectorMeters), step, leg, first.Key + leg.Length + turn * 0.2 + penalty);
             }
         }
         if (holdOnly == null && pavedStart && !allowApronConnector)
@@ -276,6 +287,22 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
                 ? $"Taxi search reached {names[furthest]} but could not connect to {names[furthest + 1]}."
                 : $"Taxi search reached {names[furthest]} but found no usable hold for runway {clearance.Runway}.";
         return holdOnly;
+    }
+
+    private static string ResolveTaxiwayName(string name, HashSet<string> labels)
+    {
+        if (labels.Contains(name)) return name;
+        if (name.StartsWith("INN", StringComparison.Ordinal) && name.Length > 3 && char.IsDigit(name[3]))
+        {
+            var alias = "IN" + name.Substring(3);
+            if (labels.Contains(alias)) return alias;
+        }
+        if (name.StartsWith("IN", StringComparison.Ordinal) && name.Length > 2 && char.IsDigit(name[2]))
+        {
+            var alias = "INN" + name.Substring(2);
+            if (labels.Contains(alias)) return alias;
+        }
+        return name;
     }
 
     private static IReadOnlyList<TaxiLeg> JoinTaxiway(TaxiPosition aircraft, double heading, TaxiPosition merge,

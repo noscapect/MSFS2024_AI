@@ -318,7 +318,10 @@ internal sealed partial class CopilotService
                 push.Status = state.ParkingBrakeSet ? "Parking brake set. Waiting for GSX to resume pushback."
                     : "GSX requested that the parking brake be set.";
         }
-        if (push.ShouldReleaseBrake(state, responsePending)
+        var recoverBrake = push.ShouldRecoverMissingBrakePrompt(state, now, responsePending);
+        if (recoverBrake)
+            AppendDashboardLog("GSX tug locked at the stand for 20 seconds after direction selection without a brake prompt. Releasing parking brake.");
+        if ((recoverBrake || push.ShouldReleaseBrake(state, responsePending))
             && !SetFullFlightPushbackBrake(push, state, false, now))
             return;
         if (push.MovementStartedUtc.HasValue && stationary

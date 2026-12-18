@@ -154,6 +154,25 @@ internal sealed class A320PushbackSession
             || state.ParkingBrakeSet && stopped
                 && (GsxEndOfPushbackObserved || TugClear(state)));
 
+    private DateTime? _gsxReadySince;
+
+    public bool ShouldRecoverMissingBrakePrompt(AircraftState state, DateTime now, bool responsePending)
+    {
+        // GSX can lock the gear and close the direction menu without a readable release message.
+        if (!UseGsx || !RouteSelected || responsePending || !HasFrozenGsxTug(state)
+            || GsxBrakeSetRequested || GsxBrakeReleaseRequested || GsxEngineStartConfirmationPending
+            || StopRequested || MovementStartedUtc.HasValue || GsxEndOfPushbackObserved || GsxGroundCrewClear
+            || !state.ParkingBrakeSet || BrakeReleaseIssued || StartLatitude == null || StartLongitude == null
+            || state.LatitudeDegrees == null || state.LongitudeDegrees == null
+            || !(DisplacementMeters(state) < 0.5) || !(Math.Abs(state.GroundSpeedKnots) <= MaximumFrozenGsxTowSpeed))
+        {
+            _gsxReadySince = null;
+            return false;
+        }
+        _gsxReadySince ??= now;
+        return now - _gsxReadySince.Value >= TimeSpan.FromSeconds(20);
+    }
+
     public bool ShouldReleaseBrake(AircraftState state, bool gsxMenuPending = false) =>
         !MovementStartedUtc.HasValue && !StopRequested
         && (UseGsx

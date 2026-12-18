@@ -93,6 +93,33 @@ public sealed class FullFlightSessionTests
     }
 
     [TestMethod]
+    public void MissingGsxBrakePromptRequiresContinuousLockAndRespectsHold()
+    {
+        var state = new AircraftState
+        {
+            OnGround = true, ParkingBrakeSet = true, GsxDepartureState = 5, GsxBypassPin = true,
+            GsxPushbackFrozen = true, LatitudeDegrees = 50.904, LongitudeDegrees = 4.486
+        };
+        var push = new A320PushbackSession(true, state, Now);
+        bool Recover(int seconds, bool pending = false) =>
+            push.ShouldRecoverMissingBrakePrompt(state, Now.AddSeconds(seconds), pending);
+        Assert.IsFalse(Recover(0));
+        push.RouteSelectedUtc = Now.AddSeconds(25);
+        Assert.IsFalse(Recover(25));
+        Assert.IsFalse(Recover(44));
+        Assert.IsFalse(Recover(45, true));
+        Assert.IsFalse(Recover(46));
+        Assert.IsTrue(Recover(66));
+        state.GsxBypassPin = false;
+        Assert.IsFalse(Recover(67));
+        state.GsxBypassPin = true;
+        Assert.IsFalse(Recover(68));
+        push.ObserveGsxBrakeInstruction(true);
+        Assert.IsFalse(Recover(99));
+        Assert.IsFalse(Recover(130));
+    }
+
+    [TestMethod]
     public void GsxSetInstructionOverridesReleaseBeforeAnyMovement()
     {
         var state = new AircraftState

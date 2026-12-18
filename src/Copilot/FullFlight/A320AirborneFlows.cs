@@ -1,3 +1,4 @@
+using Msfs2024Ai.Copilot.Domain;
 using Msfs2024Ai.Copilot.Procedures;
 
 namespace Msfs2024Ai.Copilot.FullFlight;
@@ -37,6 +38,10 @@ internal static class A320AirborneFlows
         tuned && localizer && cleared && distanceNm is >= 1 and <= 23
         && courseError <= 65 && !armed && !captured;
 
+    internal static bool CanEngageArrivalAp2(A320FlightSensors data, bool tuned, bool cleared) =>
+        tuned && cleared && data.OnGround == 0 && data.Ap1Engaged && data.Ap2Light == 0
+        && (data.ApproachArmed || data.IlsCaptured);
+
     // A lower ATC level can interrupt climb without starting the arrival.
     internal static bool CanEnterArrival(bool cruiseCompleted, double? distanceNm, double verticalSpeed,
         bool descentClearance, bool approachClearance) =>
@@ -71,16 +76,40 @@ internal static class A320AirborneFlows
         ("fo-minimums", "Minimums", state => state.DecisionHeightFeet <= 0 || state.RadioHeightFeet <= state.DecisionHeightFeet),
         ("captain-landing", "Autoland touchdown verified", state => state.FullFlightLandingVerified));
 
+    public static readonly ProcedureDefinition AfterLanding = WithVerification(A320ProcedureLibrary.AfterLandingAndTaxi,
+        ("captain-runway-exit", "Landing runway vacated", state => state.FullFlightRunwayVacated));
+
+    public static readonly ProcedureDefinition Turnaround = CreateTurnaround();
+
+    private static ProcedureDefinition CreateTurnaround()
+    {
+        var standard = A320ProcedureLibrary.ParkingAndShutdown;
+        var powered = WithVerification(standard,
+            ("captain-park", "Aircraft parked at the assigned stand", state => state.FullFlightParkedAtStand),
+            ("shutdown-power", "APU supplying turnaround power", A320ParkedDeparture.HasApuElectricalPower),
+            ("captain-engine-shutdown", "Both engine masters OFF and engines stopped",
+                state => !state.A320Engine1MasterOn && !state.A320Engine2MasterOn && state.EnginesOff));
+        return new ProcedureDefinition(standard.Id, standard.Name,
+            powered.Steps.TakeWhile(step => step.Id != "secure-decision").Concat(new[]
+            {
+                new ProcedureStep("turnaround-deboarding", "Arrival passenger service resolved", ProcedureStepKind.Observe,
+                    state => state.FullFlightTurnaroundPassengerServiceResolved, CrewRole.FirstOfficer)
+            }).ToArray());
+    }
+
     public static ProcedureDefinition? RegularFlow(ProcedureDefinition? definition) =>
         definition == BeforeTakeoff ? A320ProcedureLibrary.BeforeTakeoff
         : definition == TakeoffAndClimb ? A320ProcedureLibrary.TakeoffAndClimb
         : definition == Cruise ? A320ProcedureLibrary.Cruise
         : definition == DescentPreparation ? A320ProcedureLibrary.DescentPreparation
-        : definition == ApproachAndLanding ? A320ProcedureLibrary.ApproachAndLanding : null;
+        : definition == ApproachAndLanding ? A320ProcedureLibrary.ApproachAndLanding
+        : definition == AfterLanding ? A320ProcedureLibrary.AfterLandingAndTaxi
+        : definition == Turnaround ? A320ProcedureLibrary.ParkingAndShutdown : null;
 
     public static bool Owns(ProcedureDefinition definition) =>
         definition == BeforeTakeoff || definition == TakeoffAndClimb || definition == Cruise
-        || definition == DescentPreparation || definition == ApproachAndLanding;
+        || definition == DescentPreparation || definition == ApproachAndLanding
+        || definition == AfterLanding || definition == Turnaround;
 
     private static ProcedureDefinition WithClimbLighting(ProcedureDefinition flow)
     {

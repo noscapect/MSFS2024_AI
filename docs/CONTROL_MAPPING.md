@@ -140,10 +140,14 @@ the PERF APPR page and acknowledged key writes. The bridge cannot confirm
 the final field text. An incomplete submission is retried and does not
 count as completed by loading ILS data alone.
 
-Full Flight uses the A320 input events AIRLINER_FCU_SEL_APPR
-(1610378833731472627) and AIRLINER_FCU_SEL_AP2 (355349140643692449).
-Verify in MSFS that the FCU arms APPR and the aircraft captures LOC and
-G/S. Reception of both signals alone does not demonstrate capture.
+Below the destination transition level, both barometers use the ATC QNH
+when available, with the destination METAR from PERF APPR as the fallback.
+Full Flight verifies that both barometers have left STD and read the target pressure.
+
+Full Flight commands APPR and AP2 using the iniBuilds cockpit presets
+`AP7_BUTTON` and `INI_AP2_BUTTON`. It reads `INI_APPROACH_BUTTON` and
+`INI_AP2_ON` and retries missed commands while the cleared ILS is still eligible.
+APPR can arm before reaching the glideslope. LOC and G/S tracking are checked separately.
 
 On the EHAM 18R approach, INI_AP1_ON and INI_AP2_ON were both 1 and
 NAV3 CDI/GSI were near zero while generic approach indications were off.

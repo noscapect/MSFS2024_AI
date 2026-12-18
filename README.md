@@ -342,8 +342,13 @@ use the SimBrief descent plan and planned ILS geometry to guide the intercept.
 For autoland, the preview checks localizer and glideslope capture, both
 autopilots, landing configuration and Tower clearance for the same runway.
 If final checks fail, it can initiate a go-around and return control to you.
-On a successful landing, automation ends with Flow 10 at a **runway stop**.
-Take over to vacate the runway, taxi to the gate and complete shutdown.
+After touchdown, Full Flight slows for a mapped runway exit and verifies the
+aircraft is clear before requesting the assigned stand and taxi route.
+Flows 11 and 12 cover after-landing checks, taxi-in, gate parking, engine
+shutdown and GSX deboarding when available. The APU and batteries stay on
+for the next flight. Load a fresh flight plan before departing again.
+If the scenery or ATC clearance cannot provide a connected route, Copilot
+stops and reports why. This arrival sequence still needs end-to-end simulator testing.
 
 ### Cockpit camera
 

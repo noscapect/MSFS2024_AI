@@ -10,6 +10,23 @@ namespace Copilot.Tests;
 public sealed class A320AirborneTests
 {
     [TestMethod]
+    public void NativeApproachReadbackAllowsAp2WithGenericApproachFlagsOff()
+    {
+        var data = new A320FlightSensors { Ap1Light = 1 };
+        Assert.IsFalse(data.ApproachArmed);
+        Assert.IsFalse(A320AirborneFlows.CanEngageArrivalAp2(data, tuned: true, cleared: true));
+
+        data.NativeApproachButton = 1;
+        Assert.IsTrue(data.ApproachArmed);
+        Assert.IsTrue(A320AirborneFlows.CanEngageArrivalAp2(data, tuned: true, cleared: true));
+        Assert.IsFalse(A320AirborneFlows.CanEngageArrivalAp2(data, tuned: false, cleared: true));
+        Assert.IsFalse(A320AirborneFlows.CanEngageArrivalAp2(data, tuned: true, cleared: false));
+
+        data.Ap2Light = 1;
+        Assert.IsFalse(A320AirborneFlows.CanEngageArrivalAp2(data, tuned: true, cleared: true));
+    }
+
+    [TestMethod]
     public void SchipholApproachUsesPublishedFixAndPreservesAltitudeRestrictions()
     {
         var clear = A320TabletLoading.ReadArrivalClearance("Cleared ILS runway 18R approach, KLM 1701.", true)!;

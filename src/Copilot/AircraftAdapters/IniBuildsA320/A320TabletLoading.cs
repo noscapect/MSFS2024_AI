@@ -340,10 +340,10 @@ internal sealed partial class A320TabletLoading
                     || !ifrCleared) return "blocked";
                 action = action.slice("intersection-".length);
             }
-            else if (action === "taxi-identity") {
+            else if (action === "taxi-identity" || action === "arrival-ground-identity") {
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)
                     || !sim("GENERAL ENG COMBUSTION:1", "bool") || !sim("GENERAL ENG COMBUSTION:2", "bool")
-                    || !sim("ATC CLEARED IFR", "bool")) return "blocked";
+                    || (action === "taxi-identity" && !sim("ATC CLEARED IFR", "bool"))) return "blocked";
             } else if (action.startsWith("fcu-altitude-")) {
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)) return "blocked";
             } else if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5

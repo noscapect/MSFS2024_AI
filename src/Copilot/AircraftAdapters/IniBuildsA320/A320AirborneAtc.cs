@@ -301,13 +301,14 @@ internal sealed partial class A320TabletLoading
         return acknowledged ? assignedRunway : null;
     }
 
-    internal async Task<string> ReadTaxiControllerIdentityAsync(CancellationToken token, bool airborne = false)
+    internal async Task<string> ReadTaxiControllerIdentityAsync(CancellationToken token, bool airborne = false, bool arrivalGround = false)
     {
         var serializer = CreateSerializer();
         var expected = serializer.Serialize(new { airports = _airports });
         using var cockpit = await ConnectAsync(serializer, token).ConfigureAwait(false);
         var result = await EvaluateTabletAsync(cockpit, serializer, 1,
-            BuildTabletExpression(expected, airborne ? "airborne-identity" : "taxi-identity", AtcCockpitControls), token)
+            BuildTabletExpression(expected, airborne ? "airborne-identity" : arrivalGround ? "arrival-ground-identity" : "taxi-identity",
+                AtcCockpitControls), token)
             .ConfigureAwait(false);
         if (result == "blocked")
             throw new InvalidOperationException(airborne ? "Airborne ATC identity requires the matching flight, AP1 and IFR clearance."

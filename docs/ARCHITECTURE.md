@@ -311,11 +311,18 @@ profile cannot select that final intercept. It uses the
 normal A320 landing checklist for lights, flaps, gear, spoilers and
 autobrake. Autoland requires localizer and glideslope capture, both
 autopilots, landing configuration and Tower clearance. Full Flight verifies
-touchdown and stops on the runway before completing Flow 10. The preview
-still needs end-to-end simulator verification.
+touchdown for Flow 10. The arrival ground controller uses SimConnect taxi
+paths and holding markings to choose an exit ahead during rollout. It
+confirms clearance from the runway before requesting a taxi route from
+the active ATC provider. A route must lead to the assigned scenery stand
+without crossing a runway. Flow 11 handles after-landing checks while
+Flow 12 verifies the brake, APU power and engine shutdown at the stand.
+Full Flight keeps the aircraft powered for a turnaround and waits for
+GSX to report deboarding complete when that service is available. The
+preview still needs end-to-end simulator verification.
 [MSFS runway facility data](https://microsoft.github.io/msfs-avionics-mirror/2024/docs/api/@microsoft/msfs-sdk/interfaces/AirportRunway/)
 
-Departure taxi matches the built-in ATC clearance to SimConnect taxi nodes,
+Departure taxi matches the active ATC clearance to SimConnect taxi nodes,
 paths and runway holding points. The A320 controller uses live position, heading,
 groundspeed and calibrated throttle inputs to follow the route. It targets
 20 knots on clear straights, up to 10 knots in corners, and lower speeds on

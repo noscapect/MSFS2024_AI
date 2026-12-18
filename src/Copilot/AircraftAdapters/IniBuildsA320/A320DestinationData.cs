@@ -30,7 +30,7 @@ internal sealed partial class A320TabletLoading
             Math.Round(radioHeight).ToString(CultureInfo.InvariantCulture) };
     }
 
-    internal async Task<string> EnterDestinationAsync(string airport, ArrivalIls ils, double radioHeight, CancellationToken token)
+    internal async Task<(int Qnh, string Summary)> EnterDestinationAsync(string airport, ArrivalIls ils, double radioHeight, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(35));
@@ -90,7 +90,8 @@ internal sealed partial class A320TabletLoading
             await Press(selectors[field]).ConfigureAwait(false);
             await Task.Delay(300, token).ConfigureAwait(false);
         }
-        return $"{airport} QNH {fields[0]}, TEMP {fields[1]}, WIND {fields[2]}, RADIO {fields[3]}";
+        return (int.Parse(fields[0], CultureInfo.InvariantCulture),
+            $"{airport} QNH {fields[0]}, TEMP {fields[1]}, WIND {fields[2]}, RADIO {fields[3]}");
     }
 
     private const string DestinationControls = """

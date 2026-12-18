@@ -232,6 +232,7 @@ internal sealed partial class CopilotService
             state.ApproachDistanceToTouchdownNm);
         if (!flight.ArrivalBaroTransitionReached) return;
         var qnh = Volatile.Read(ref flight.ArrivalAtcQnh);
+        if (qnh == 0) qnh = flight.ArrivalMetarQnh;
         if (qnh == 0 && (state.ApproachDistanceToTouchdownNm is not (>= 0 and <= 30)
             || !A320ParkedDeparture.TryGetDepartureQnh(state, out qnh))) return;
 

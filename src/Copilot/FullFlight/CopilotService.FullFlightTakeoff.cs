@@ -69,21 +69,23 @@ internal sealed partial class CopilotService
         public DateTime NextDescentCheck;
         public bool DescentStarted;
         public bool ArrivalBaroTransitionReached;
-        public int ArrivalAtcQnh, VerifiedArrivalQnh;
+        public int ArrivalAtcQnh, ArrivalMetarQnh, VerifiedArrivalQnh;
         public A320TabletLoading.ArrivalClearance? ApproachClearance, LandingClearance, ArrivalVector;
         public Task<A320TabletLoading.ArrivalIls>? ArrivalIlsLookup;
         public A320TabletLoading.ArrivalIls? ArrivalIls;
         public Task? ArrivalIlsTune;
-        public Task<string>? DestinationEntry;
+        public Task<(int Qnh, string Summary)>? DestinationEntry;
         public bool DestinationSubmitted;
         public DateTime NextDestinationEntry;
         public CancellationTokenSource? DestinationCancellation;
         public DateTime NextLsCommand, NextRadioFallback;
-        public DateTime NextIlsLookup, NextIlsTune, LastApproachSpeed, LastArrivalVector, LastSecondAutopilot;
+        public DateTime NextIlsLookup, NextIlsTune, LastApproachSpeed, LastArrivalVector, NextSecondAutopilot;
         public int LastArrivalSpeedTarget;
         public DateTime NextApproachAttempt;
         public int ApproachAttempts;
         public bool LandingGuidanceVerified, TouchdownVerified, ApproachCommanded, ArrivalRadioVerified;
+        public bool ApproachArmedVerified, SecondAutopilotVerified;
+        public readonly FullFlightGroundArrival GroundArrival = new();
         public double GoAroundStartAltitude;
         public bool GoAroundClimbVerified;
         public bool SchipholVorCleared, GuardingSchipholVor;
@@ -215,6 +217,11 @@ internal sealed partial class CopilotService
     private void AdvanceOwnedDeparture(FullFlightAirborne flight, AircraftState state, DateTime now)
     {
         var data = flight.Sensors;
+        if (flight.TouchdownVerified)
+        {
+            AdvanceFullFlightGroundArrival(flight, state, now);
+            return;
+        }
         if (!state.IsA320NeoV2 || !state.RequiredDoorsClosed
             || flight.SayIntentionsSession is { } session && _sayIntentionsRuntime.Flight?.SessionKey != session
             || !state.Engine1Running || !state.Engine2Running

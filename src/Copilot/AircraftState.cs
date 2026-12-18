@@ -39,6 +39,9 @@ internal sealed class AircraftState
     public bool FullFlightArrivalIlsReady { get; set; }
     public bool FullFlightArrivalStarted { get; set; }
     public bool FullFlightLandingVerified { get; set; }
+    public bool FullFlightRunwayVacated { get; set; }
+    public bool FullFlightParkedAtStand { get; set; }
+    public bool FullFlightTurnaroundPassengerServiceResolved { get; set; }
     public bool Engine1Running { get; set; }
     public bool Engine2Running { get; set; }
     public bool Engine1StarterActive { get; set; }

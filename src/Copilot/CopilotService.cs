@@ -415,12 +415,14 @@ internal sealed partial class CopilotService : Form
             _fullFlightPushback?.Facilities.Receive(packet);
             _fullFlightTaxi?.Facilities.Receive(packet);
             _fullFlightAirborne?.Facilities.Receive(packet);
+            _fullFlightAirborne?.GroundArrival.Facilities.Receive(packet);
         };
         connection.OnRecvFacilityDataEnd += (_, packet) =>
         {
             _fullFlightPushback?.Facilities.Complete(packet);
             _fullFlightTaxi?.Facilities.Complete(packet);
             _fullFlightAirborne?.Facilities.Complete(packet);
+            _fullFlightAirborne?.GroundArrival.Facilities.Complete(packet);
         };
         connection.OnRecvClientData += OnClientData;
         connection.OnRecvEnumerateInputEvents += OnEnumerateInputEvents;
@@ -779,7 +781,8 @@ internal sealed partial class CopilotService : Form
                     PublishEfbState(force: true);
                     break;
                 }
-                if (TryAnswerFullFlightGsxPushbackPrompt() || TryAnswerFullFlightGsxBoardingPrompt())
+                if (TryAnswerFullFlightGsxPushbackPrompt() || TryAnswerFullFlightGsxBoardingPrompt()
+                    || TryAnswerFullFlightGsxTurnaroundPrompt())
                 {
                     UpdateDashboard();
                     PublishEfbState(force: true);

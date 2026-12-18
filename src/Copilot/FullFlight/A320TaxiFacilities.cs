@@ -15,6 +15,7 @@ internal sealed class A320TaxiFacilities
     private readonly List<Edge> _edges = new();
     private readonly Dictionary<int, string> _names = new();
     private readonly List<Runway> _runways = new();
+    private readonly Dictionary<int, Parking> _stands = new();
     public bool Received { get; private set; }
 
     public static void Register(SimConnect connection)
@@ -25,6 +26,7 @@ internal sealed class A320TaxiFacilities
             "OPEN TAXI_POINT", "TYPE", "BIAS_X", "BIAS_Z", "CLOSE TAXI_POINT",
             "OPEN TAXI_PATH", "TYPE", "WIDTH", "START", "END", "NAME_INDEX", "RUNWAY_NUMBER", "RUNWAY_DESIGNATOR", "CLOSE TAXI_PATH",
             "OPEN TAXI_NAME", "NAME", "CLOSE TAXI_NAME",
+            "OPEN TAXI_PARKING", "NAME", "SUFFIX", "NUMBER", "HEADING", "RADIUS", "BIAS_X", "BIAS_Z", "CLOSE TAXI_PARKING",
             "OPEN RUNWAY", "LATITUDE", "LONGITUDE", "HEADING", "LENGTH", "WIDTH",
             "PRIMARY_NUMBER", "PRIMARY_DESIGNATOR", "SECONDARY_NUMBER", "SECONDARY_DESIGNATOR", "CLOSE RUNWAY",
             "CLOSE AIRPORT"
@@ -36,6 +38,7 @@ internal sealed class A320TaxiFacilities
         connection.RegisterFacilityDataDefineStruct<Edge>(SIMCONNECT_FACILITY_DATA_TYPE.TAXI_PATH);
         connection.RegisterFacilityDataDefineStruct<Label>(SIMCONNECT_FACILITY_DATA_TYPE.TAXI_NAME);
         connection.RegisterFacilityDataDefineStruct<Runway>(SIMCONNECT_FACILITY_DATA_TYPE.RUNWAY);
+        connection.RegisterFacilityDataDefineStruct<Parking>(SIMCONNECT_FACILITY_DATA_TYPE.TAXI_PARKING);
 
         foreach (var (name, unit) in new[]
         {
@@ -69,6 +72,7 @@ internal sealed class A320TaxiFacilities
             case Edge edge: _edges.Add(edge); break;
             case Label label: _names[(int)packet.ItemIndex] = label.Name.Trim(); break;
             case Runway runway: _runways.Add(runway); break;
+            case Parking stand: _stands[(int)packet.ItemIndex] = stand; break;
         }
     }
 
@@ -91,6 +95,32 @@ internal sealed class A320TaxiFacilities
 
     public A320RunwayEntry? VerifyRunwayLineup(A320FlightSensors sensors, string runway) =>
         A320RunwayEntry.AtLineup(Project(sensors.Latitude, sensors.Longitude), sensors.Heading, runway, RunwayGeometry());
+
+    public A320ArrivalGroundRoute.Exit? PlanArrivalExit(A320FlightSensors sensors, string runway) =>
+        A320ArrivalGroundRoute.FindExit(Project(sensors.Latitude, sensors.Longitude), sensors.Heading,
+            sensors.GroundSpeed, runway, TaxiNodes(), TaxiEdges(), RunwayGeometry());
+
+    public A320ArrivalGroundRoute.StandRoute? PlanArrivalStand(A320FlightSensors sensors, A320ArrivalTaxiClearance clearance)
+    {
+        var stands = _stands.Select(pair => (Node: -1 - pair.Key, Stand: pair.Value)).ToArray();
+        var matching = stands.Where(pair => StandName(pair.Stand) == clearance.Stand && pair.Stand.Radius >= 17).ToArray();
+        if (matching.Length != 1) return null;
+        var target = matching[0];
+        var nodes = TaxiNodes();
+        foreach (var stand in stands)
+            nodes[stand.Node] = new TaxiNode(new TaxiPosition(stand.Stand.X, stand.Stand.Z), 1);
+        var edges = TaxiEdges().Concat(_edges.Where(edge => edge.Type == 3 && _stands.ContainsKey(edge.End))
+            .Select(edge => new TaxiEdge(edge.Start, -1 - edge.End, Math.Max(12, edge.Width), "", false, ""))).ToArray();
+        return A320ArrivalGroundRoute.FindStand(Project(sensors.Latitude, sensors.Longitude), sensors.Heading,
+            clearance, target.Node, target.Stand.Heading, nodes, edges, RunwayGeometry());
+    }
+
+    private static string StandName(Parking stand)
+    {
+        static string Letter(int code) => code is >= 12 and <= 37 ? ((char)('A' + code - 12)).ToString() : "";
+        var prefix = Letter(stand.Name);
+        return prefix + stand.Number.ToString(System.Globalization.CultureInfo.InvariantCulture) + Letter(stand.Suffix);
+    }
 
     private Dictionary<int, TaxiNode> TaxiNodes() => _points.ToDictionary(pair => pair.Key,
         pair => new TaxiNode(new TaxiPosition(pair.Value.X, pair.Value.Z), pair.Value.Type));
@@ -125,6 +155,9 @@ internal sealed class A320TaxiFacilities
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct Edge { public int Type; public float Width; public int Start, End, NameIndex, RunwayNumber, Designator; }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct Parking { public int Name, Suffix; public uint Number; public float Heading, Radius, X, Z; }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi, Pack = 1)]
     private struct Label { [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; }

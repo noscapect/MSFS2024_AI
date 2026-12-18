@@ -4,7 +4,7 @@ namespace Msfs2024Ai.Copilot.FullFlight;
 
 internal readonly record struct TaxiControl(double Steering, double Throttle, double Brake, bool AtHold, string? Error);
 
-internal sealed class A320TaxiController(A320TaxiRoute route, bool runwayEntry = false)
+internal sealed class A320TaxiController(A320TaxiRoute route, bool runwayEntry = false, bool stopAtEndpoint = false)
 {
     private const double StraightTaxiKnots = 20;
     private const double CornerTaxiKnots = 10;
@@ -47,7 +47,7 @@ internal sealed class A320TaxiController(A320TaxiRoute route, bool runwayEntry =
         if (final)
         {
             if ((position - current.End).Dot(delta) > 4 * current.Length
-                || !runwayEntry && (position - route.HoldLine).Length < 18)
+                || !runwayEntry && !stopAtEndpoint && (position - route.HoldLine).Length < 18)
                 return Fail("Aircraft passed the taxi stopping target.");
             if (distanceToEnd <= 5)
                 return new TaxiControl(0, 0, 1, speed <= 0.5, null);

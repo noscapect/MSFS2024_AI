@@ -289,7 +289,7 @@ internal sealed record A320TaxiRoute(string Runway, IReadOnlyList<TaxiLeg> Legs,
         return holdOnly;
     }
 
-    private static string ResolveTaxiwayName(string name, HashSet<string> labels)
+    internal static string ResolveTaxiwayName(string name, HashSet<string> labels)
     {
         if (labels.Contains(name)) return name;
         if (name.StartsWith("INN", StringComparison.Ordinal) && name.Length > 3 && char.IsDigit(name[3]))

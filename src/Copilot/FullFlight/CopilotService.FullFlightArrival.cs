@@ -25,12 +25,10 @@ internal sealed partial class CopilotService
     {
         state.FullFlightArrivalStarted = true;
         state.FullFlightLandingVerified = flight.TouchdownVerified;
-        if (flight.TouchdownVerified)
+        if (!flight.GroundArrival.FacilitiesRequested && Connection is { } connection)
         {
-            if (_procedureRunner.Definition == A320AirborneFlows.ApproachAndLanding
-                && _procedureRunner.Status == ProcedureStatus.Completed && state.ParkingBrakeSet)
-                EndFullFlightAirborne("Flow 10 complete. Landing verified and the aircraft is stopped on the runway.", abort: false);
-            return;
+            flight.GroundArrival.FacilitiesRequested = true;
+            flight.GroundArrival.Facilities.Request(connection, flight.Plan.DestinationIcao);
         }
 
         var data = flight.Sensors;
@@ -131,23 +129,37 @@ internal sealed partial class CopilotService
         var beamDistance = final?.Along ?? distance;
         var aboveBeam = beamDistance is > 0 && ils.ThresholdFeet is int threshold
             && data.Altitude - threshold > 50 + beamDistance.Value * 318 + 100;
-        if (!aboveBeam && (final == null || final.Value.Inbound && courseError <= 35)
+        if ((final == null || final.Value.Inbound && courseError <= 45)
             && A320AirborneFlows.CanArmIls(receivers.Tuned, receivers.Localizer, canIntercept || landing != null,
                 distance, courseError, data.ApproachArmed, data.IlsCaptured)
-            && data.LocalizerCaptured == 0 && data.GlideSlopeCaptured == 0
-            && flight.ApproachAttempts < 3 && now >= flight.NextApproachAttempt)
+            && data.GlideSlopeCaptured == 0
+            && now >= flight.NextApproachAttempt)
         {
             flight.ApproachCommanded = true;
             flight.ApproachAttempts++;
-            flight.NextApproachAttempt = now.AddSeconds(12);
-            SendInputEventPulse(1610378833731472627UL); // AIRLINER_FCU_SEL_APPR
+            flight.NextApproachAttempt = now.AddSeconds(4);
+            SendA320FlightCommand("1 (>L:AP7_BUTTON)");
             AppendDashboardLog($"Full Flight requested APPR for ILS {runway} at {distance:F1} NM (attempt {flight.ApproachAttempts}, LOC signal {ilsTuned}, GS signal {signal}).");
         }
-        if ((data.ApproachArmed || data.IlsCaptured) && data.Ap2Light == 0 && flight.LastSecondAutopilot == default)
+        if (data.ApproachArmed && !flight.ApproachArmedVerified)
         {
-            flight.LastSecondAutopilot = now;
-            SendInputEventPulse(355349140643692449UL); // AIRLINER_FCU_SEL_AP2
+            flight.ApproachArmedVerified = true;
+            AppendDashboardLog($"Full Flight verified APPR for ILS {runway} at {distance:F1} NM.");
         }
+        else if (!data.ApproachArmed) flight.ApproachArmedVerified = false;
+        if (A320AirborneFlows.CanEngageArrivalAp2(data, ilsTuned, canIntercept || landing != null)
+            && now >= flight.NextSecondAutopilot)
+        {
+            flight.NextSecondAutopilot = now.AddSeconds(4);
+            SendA320FlightCommand("1 (>L:INI_AP2_BUTTON)");
+            AppendDashboardLog($"Full Flight requested AP2 for ILS {runway}. Waiting for native readback.");
+        }
+        if (data.Ap2Light == 1 && !flight.SecondAutopilotVerified)
+        {
+            flight.SecondAutopilotVerified = true;
+            AppendDashboardLog($"Full Flight verified AP2 engaged for ILS {runway}.");
+        }
+        else if (data.Ap2Light != 1) flight.SecondAutopilotVerified = false;
 
         var height = state.RadioHeightFeet > 0 ? state.RadioHeightFeet : data.Agl;
         var configured = state.GearHandleDown && state.FlapsAtDetent(4) && state.GroundSpoilersArmed;
@@ -284,7 +296,10 @@ internal sealed partial class CopilotService
             flight.DestinationCancellation = null;
             flight.DestinationSubmitted = entry.Status == TaskStatus.RanToCompletion;
             if (flight.DestinationSubmitted)
-                AppendDashboardLog($"Full Flight PERF APPR submitted {entry.Result}. Field values require MCDU confirmation.");
+            {
+                flight.ArrivalMetarQnh = entry.Result.Qnh;
+                AppendDashboardLog($"Full Flight PERF APPR submitted {entry.Result.Summary}. Field values require MCDU confirmation.");
+            }
             else
             {
                 flight.NextDestinationEntry = now.AddSeconds(15);
@@ -427,18 +442,9 @@ internal sealed partial class CopilotService
         {
             flight.TouchdownVerified = true;
             flight.ControlsOwned = true;
-            flight.Status = "Touchdown verified. Braking on the runway.";
+            flight.Status = "Touchdown verified. Decelerating for the runway exit.";
             AppendDashboardLog($"Full Flight verified touchdown at {data.GroundSpeed:F0} kt.");
         }
-        if (!data.Idle) SendFlightThrottle(flight.Throttle.Commands(0));
-        // Autoland keeps lateral control during rollout. Apply toe braking only near taxi speed.
-        if (data.GroundSpeed > 35)
-        {
-            if (_state?.AutobrakesActive != true) SendTaxiBrakes(0.65);
-            return;
-        }
-        SendTaxiGroundControls(0, 0.9);
-        if (data.GroundSpeed <= 0.5 && data.ParkingBrake == 0)
-            SendFullFlightPushbackEvent(CopilotEvent.SetPushbackParkingBrake, 1);
+        DriveArrivalGround(flight, data, now);
     }
 }

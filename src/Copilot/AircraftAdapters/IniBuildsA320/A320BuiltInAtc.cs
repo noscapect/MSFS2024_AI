@@ -122,6 +122,63 @@ internal sealed partial class A320TabletLoading
         return prefix.Length <= 6 && prefix is not ("HOLD" or "THEN" or "CONTACT" or "AND") ? prefix : null;
     }
 
+    internal static A320ArrivalTaxiClearance? ParseArrivalTaxiClearance(string message)
+    {
+        if (Regex.IsMatch(message, @"\b(?:cross|hold short|hold position|give way|behind|unable|expect|negative|cancel(?:led|ed)?)\b",
+            RegexOptions.IgnoreCase)) return null;
+        var assignment = Regex.Match(message,
+            @"\btaxi\s+to\s+(?:the\s+)?(?:gate|stand|parking)(?:\s+stand)?\s+([^.;!?]+?)\s+via\s+(?:taxiways?\s+)?([^.;!?]+)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!assignment.Success) return null;
+        var rawStand = assignment.Groups[1].Value.Trim().ToUpperInvariant();
+        var stand = Regex.IsMatch(rawStand, @"^[A-Z]?\d{1,4}[A-Z]?$")
+            ? rawStand : DecodeSayIntentionsTaxiway(rawStand);
+        if (stand == null || !Regex.IsMatch(stand, @"^[A-Z]?\d{1,4}[A-Z]?$")) return null;
+        var routeText = assignment.Groups[2].Value.Trim().TrimEnd(',');
+        var route = Regex.Split(routeText, @"\s*,\s*|\s+and\s+", RegexOptions.IgnoreCase)
+            .SelectMany(part => Regex.IsMatch(part.Trim(), @"^(?:[A-Z]{1,3}\d*\s+)+[A-Z]{1,3}\d*$", RegexOptions.IgnoreCase)
+                ? Regex.Split(part.Trim(), @"\s+") : new[] { part })
+            .Select(DecodeSayIntentionsTaxiway).ToArray();
+        return route.Length == 0 || route.Any(name => name == null) ? null
+            : new A320ArrivalTaxiClearance(stand, route.Select(name => name!).ToArray());
+    }
+
+    public async Task<A320ArrivalTaxiClearance> RequestArrivalTaxiAsync(CancellationToken sessionToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(90));
+        var token = timeout.Token;
+        var serializer = CreateSerializer();
+        var pilot = await ReadTaxiControllerIdentityAsync(token, arrivalGround: true).ConfigureAwait(false);
+        var own = AtcCallsignPattern(pilot);
+        var page = await OpenCommunicationsAsync(serializer, token).ConfigureAwait(false);
+        var requested = false;
+        while (true)
+        {
+            using (var socket = await ConnectToPageAsync(page, token).ConfigureAwait(false))
+            {
+                var json = await EvaluateTabletAsync(socket, serializer, 1, ReadCommunications, token).ConfigureAwait(false);
+                var snapshot = serializer.Deserialize<RadioSnapshot>(json ?? "{}");
+                var clearance = snapshot.controllerLines.Where(line => own.IsMatch(line)).Reverse()
+                    .Select(ParseArrivalTaxiClearance).FirstOrDefault(candidate => candidate != null);
+                var choices = snapshot.choices.Select(label => (Label: label, Text: NormalizeAtcChoice(label))).ToArray();
+                var acknowledge = choices.FirstOrDefault(choice => choice.Text.Equals("Acknowledge Taxi Clearance", StringComparison.OrdinalIgnoreCase));
+                if (requested && clearance != null && acknowledge.Label == null) return clearance;
+                var action = acknowledge.Label ?? (!requested ? choices.FirstOrDefault(choice =>
+                    Regex.IsMatch(choice.Text, @"^(?:Request Taxi to (?:Gate|Parking)|Contact .*Ground)", RegexOptions.IgnoreCase)).Label : null);
+                if (action != null && await ReadTaxiControllerIdentityAsync(token, arrivalGround: true).ConfigureAwait(false) == pilot)
+                {
+                    var sent = await EvaluateTabletAsync(socket, serializer, 2,
+                        $@"(() => {{ const label = {serializer.Serialize(action)}; {SelectCommunicationsChoice} }})()", token)
+                        .ConfigureAwait(false) == "sent";
+                    requested |= sent && !Regex.IsMatch(NormalizeAtcChoice(action), @"^Contact\b", RegexOptions.IgnoreCase);
+                    if (sent && acknowledge.Label != null && clearance != null) return clearance;
+                }
+            }
+            await Task.Delay(750, token).ConfigureAwait(false);
+        }
+    }
+
     internal static A320TaxiClearance? ParseDepartureTaxiClearance(string message)
     {
         var match = Regex.Match(message,
@@ -466,7 +523,8 @@ internal sealed partial class A320TabletLoading
         """;
 
     private const string AtcCockpitControls = """
-        if (action === "identity" || action.startsWith("attached-tug-") || action === "taxi-identity" || action === "airborne-identity") {
+        if (action === "identity" || action.startsWith("attached-tug-") || action === "taxi-identity"
+            || action === "arrival-ground-identity" || action === "airborne-identity") {
             if (action.startsWith("attached-tug-") && !sim("ATC CLEARED IFR", "bool")) return "blocked";
             const number = String(sim("ATC FLIGHT NUMBER", "string") || "").trim();
             const airline = String(sim("ATC AIRLINE", "string") || "").trim();

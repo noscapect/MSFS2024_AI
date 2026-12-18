@@ -19,7 +19,7 @@ internal struct A320FlightSensors
         SelectedHeading, SelectedSpeed, LandingWeightKg, AltitudeThousands, CaptainLs, FirstOfficerLs,
         Nav3Mhz, Nav3Loc, Nav3Gs, Nav4Mhz, Nav4Loc, Nav4Gs, SpoilerHandle,
         SpeedDot, SpeedDashed, AutoThrottleActive, AutoThrottleArmed, NativeAtOn, NativeAthrLight,
-        Nav3Cdi, Nav3Gsi, Nav4Cdi, Nav4Gsi;
+        Nav3Cdi, Nav3Gsi, Nav4Cdi, Nav4Gsi, NativeApproachButton, GsxDeboarding;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string NextWaypoint;
 
     public bool FlapsClean => Math.Abs(FlapHandle) < 0.1
@@ -31,7 +31,8 @@ internal struct A320FlightSensors
         && age < TimeSpan.FromSeconds(30);
 
     public bool Ap1Engaged => Ap1Light == 1;
-    public bool ApproachArmed => ApproachHold != 0 || ApproachArm != 0 || (Ap1Engaged && Ap2Light == 1);
+    public bool ApproachArmed => NativeApproachButton == 1 || ApproachHold != 0 || ApproachArm != 0
+        || (Ap1Engaged && Ap2Light == 1);
     public bool IlsCaptured => LocalizerCaptured != 0 && GlideSlopeCaptured != 0;
     public bool ManagedHeading => ManagedHeadingDot == 1 && ManagedHeadingDashed == 1;
     public bool CanResumeManagedFlight => OnGround == 0 && ValidFlightParameters && WarningsClear
@@ -93,7 +94,8 @@ internal struct A320FlightSensors
             ("AUTOTHROTTLE ACTIVE", "Bool"), ("AUTOPILOT THROTTLE ARM", "Bool"),
             ("L:INI_AT_ON", "Number"), ("L:INI_ATHR_LIGHT", "Number"),
             ("NAV CDI:3", "Number"), ("NAV GSI:3", "Number"),
-            ("NAV CDI:4", "Number"), ("NAV GSI:4", "Number")
+            ("NAV CDI:4", "Number"), ("NAV GSI:4", "Number"), ("L:INI_APPROACH_BUTTON", "Number"),
+            ("L:FSDT_GSX_DEBOARDING_STATE", "Number")
         })
             connection.AddToDataDefinition(Data.Flight, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0, SimConnect.SIMCONNECT_UNUSED);
         connection.AddToDataDefinition(Data.Flight, "GPS WP NEXT ID", null, SIMCONNECT_DATATYPE.STRING32, 0,

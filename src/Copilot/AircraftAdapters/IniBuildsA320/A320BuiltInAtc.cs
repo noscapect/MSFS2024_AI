@@ -477,7 +477,7 @@ internal sealed partial class A320TabletLoading
         if (action.startsWith("fcu-altitude-") || action.startsWith("climb-fcu-altitude-")) {
             const target = Number(action.slice(action.lastIndexOf("-") + 1));
             const current = sim("AUTOPILOT ALTITUDE LOCK VAR:1", "feet");
-            if (!Number.isFinite(current) || !sim("ATC CLEARED IFR", "bool") || target < 1000 || target > 43000)
+            if (!Number.isFinite(current) || !ifrCleared || target < 1000 || target > 43000)
                 return "blocked";
             if (Math.abs(current - target) < 10) return "ready";
             const scale = sim("L:INI_ALTITUDE_STATE", "number");

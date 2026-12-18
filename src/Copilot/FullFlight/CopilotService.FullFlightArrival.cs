@@ -294,7 +294,8 @@ internal sealed partial class CopilotService
         state.FullFlightDestinationSubmitted = flight.DestinationSubmitted;
         if (flight.DestinationSubmitted || flight.DestinationEntry != null || now < flight.NextDestinationEntry
             || flight.ArrivalIlsTune is { IsCompleted: false } || flight.Sensors.GlideSlopeCaptured != 0
-            || flight.Sensors.Agl < 1500 || A320TabletLoading.FromPlan(flight.Plan) is not { } tablet) return;
+            || flight.Sensors.Agl < 1500
+            || A320TabletLoading.FromPlan(flight.Plan, verifiedSayIntentionsIfr: HasVerifiedSayIntentionsIfr(flight)) is not { } tablet) return;
         flight.DestinationCancellation = CancellationTokenSource.CreateLinkedTokenSource(flight.Cancellation.Token);
         flight.DestinationEntry = tablet.EnterDestinationAsync(flight.Plan.DestinationIcao, ils,
             state.DecisionHeightFeet, flight.DestinationCancellation.Token);
@@ -306,7 +307,8 @@ internal sealed partial class CopilotService
         if (flight.ArrivalIlsTune?.Exception is { } error)
             AppLog.Write($"Full Flight RAD NAV: {error.GetBaseException().Message}");
         flight.ArrivalIlsTune = null;
-        if (now < flight.NextIlsTune || A320TabletLoading.FromPlan(flight.Plan) is not { } tablet) return;
+        if (now < flight.NextIlsTune
+            || A320TabletLoading.FromPlan(flight.Plan, verifiedSayIntentionsIfr: HasVerifiedSayIntentionsIfr(flight)) is not { } tablet) return;
         flight.NextIlsTune = now.AddSeconds(15);
         flight.ArrivalIlsTune = tablet.TuneArrivalIlsAsync(ils, flight.Cancellation.Token);
     }
@@ -382,7 +384,8 @@ internal sealed partial class CopilotService
             if (lookup.Exception is { } error) AppLog.Write($"Full Flight arrival navdata: {error.GetBaseException().Message}");
             flight.NextIlsLookup = now.AddSeconds(10);
         }
-        if (flight.ArrivalIlsLookup == null && now >= flight.NextIlsLookup && A320TabletLoading.FromPlan(flight.Plan) is { } tablet)
+        if (flight.ArrivalIlsLookup == null && now >= flight.NextIlsLookup
+            && A320TabletLoading.FromPlan(flight.Plan, verifiedSayIntentionsIfr: HasVerifiedSayIntentionsIfr(flight)) is { } tablet)
             flight.ArrivalIlsLookup = tablet.ReadArrivalIlsAsync(flight.Plan.DestinationIcao, runway, flight.Cancellation.Token);
     }
 

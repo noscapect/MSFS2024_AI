@@ -367,7 +367,7 @@ internal sealed partial class CopilotService
     {
         try
         {
-            var tablet = A320TabletLoading.FromPlan(flight.Plan)
+            var tablet = A320TabletLoading.FromPlan(flight.Plan, verifiedSayIntentionsIfr: HasVerifiedSayIntentionsIfr(flight))
                 ?? throw new InvalidOperationException("The active SimBrief plan is incomplete.");
             if (altitude % 1000 != 0)
             {

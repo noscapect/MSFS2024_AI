@@ -16,6 +16,10 @@ internal sealed partial class CopilotService
         ? _sayIntentionsRuntime.Flight is { } flight && flight.SessionKey == _sayIntentionsIfrSession
         : state.AtcClearedIfr;
 
+    private bool HasVerifiedSayIntentionsIfr(FullFlightAirborne flight) =>
+        flight.SayIntentionsSession is { } session && _sayIntentionsRuntime.Flight?.SessionKey == session
+        && _sayIntentionsIfrSession == session;
+
     private void CaptureFullFlightSayIntentionsIfr(SayIntentionsFlightContext flight,
         IEnumerable<SayIntentionsCommunication> communications)
     {

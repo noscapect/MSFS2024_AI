@@ -23,16 +23,18 @@ internal sealed partial class A320TabletLoading
     private readonly double _fuelKg;
     private readonly int _passengers;
     private readonly double[] _airports;
+    private readonly bool _verifiedSayIntentionsIfr;
 
-    private A320TabletLoading(double payloadKg, double fuelKg, int passengers, double[] airports)
+    private A320TabletLoading(double payloadKg, double fuelKg, int passengers, double[] airports, bool verifiedSayIntentionsIfr)
     {
         _payloadKg = payloadKg;
         _fuelKg = fuelKg;
         _passengers = passengers;
         _airports = airports;
+        _verifiedSayIntentionsIfr = verifiedSayIntentionsIfr;
     }
 
-    public static A320TabletLoading? FromPlan(ImportedFlightPlan plan)
+    public static A320TabletLoading? FromPlan(ImportedFlightPlan plan, bool verifiedSayIntentionsIfr = false)
     {
         var payload = A320NativeSimBrief.PlannedKilograms(plan.PayloadWeight, plan.Units);
         var fuel = A320NativeSimBrief.PlannedKilograms(plan.BlockFuel, plan.Units);
@@ -43,7 +45,7 @@ internal sealed partial class A320TabletLoading
 
         return new A320TabletLoading(payload.Value, fuel.Value, plan.PassengerCount.Value,
             new[] { EncodePair(plan.OriginIcao, 0), EncodePair(plan.OriginIcao, 2),
-                EncodePair(plan.DestinationIcao, 0), EncodePair(plan.DestinationIcao, 2) });
+                EncodePair(plan.DestinationIcao, 0), EncodePair(plan.DestinationIcao, 2) }, verifiedSayIntentionsIfr);
     }
 
     private static double EncodePair(string airport, int index) => airport[index] * 100 + airport[index + 1];
@@ -223,8 +225,10 @@ internal sealed partial class A320TabletLoading
         using (var socket = await ConnectAsync(serializer, token).ConfigureAwait(false))
             result = await EvaluateTabletAsync(socket, serializer, 1, BuildTabletExpression(expected, "intersection-weight",
                 """return JSON.stringify(sim("TOTAL WEIGHT", "kilograms"));"""), token).ConfigureAwait(false);
+        if (result == "blocked")
+            throw new InvalidOperationException("The tablet blocked intersection takeoff preparation. Verify the loaded route, parking brake, engine state and IFR clearance.");
         if (result == null || !double.TryParse(result, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var weight))
+                System.Globalization.CultureInfo.InvariantCulture, out var weight) || !(weight is >= 40000 and <= 80000))
             throw new InvalidOperationException("The tablet could not read the current takeoff weight.");
         var staged = await StageTakeoffAsync(plan, weight, token, availableMeters).ConfigureAwait(false);
         await ConfirmTakeoffAsync(plan.OriginRunway, token, availableMeters).ConfigureAwait(false);
@@ -309,12 +313,13 @@ internal sealed partial class A320TabletLoading
         }
     }
 
-    private static string BuildTabletExpression(string expected, string action, string controls) =>
+    private string BuildTabletExpression(string expected, string action, string controls) =>
         $$"""
         (() => {
             const expected = {{expected}};
             let action = "{{action}}";
             const sim = (name, unit) => SimVar.GetSimVarValue(name, unit);
+            const ifrCleared = {{(_verifiedSayIntentionsIfr ? "true" : "false")}} || sim("ATC CLEARED IFR", "bool");
             const airports = ["INI_DEP_ICAO_EFB", "INI_DEP_ICAO2_EFB", "INI_ARR_ICAO_EFB", "INI_ARR_ICAO2_EFB"];
             const tablet = document.querySelector("ini-efb-a320neo");
             const onGround = sim("SIM ON GROUND", "bool");
@@ -327,12 +332,12 @@ internal sealed partial class A320TabletLoading
             if (!airportsMatch && action !== "ofp-open" && action !== "ofp-request" && action !== "ofp-verify")
                 return "blocked";
             if (climbAltitude) {
-                if (onGround || sim("L:INI_AP1_ON", "number") !== 1 || !sim("ATC CLEARED IFR", "bool")) return "blocked";
+                if (onGround || sim("L:INI_AP1_ON", "number") !== 1 || !ifrCleared) return "blocked";
             } else if (!onGround || !sim("BRAKE PARKING POSITION", "bool")) return "blocked";
             else if (action.startsWith("intersection-")) {
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)
                     || !sim("GENERAL ENG COMBUSTION:1", "bool") || !sim("GENERAL ENG COMBUSTION:2", "bool")
-                    || !sim("ATC CLEARED IFR", "bool")) return "blocked";
+                    || !ifrCleared) return "blocked";
                 action = action.slice("intersection-".length);
             }
             else if (action === "taxi-identity") {

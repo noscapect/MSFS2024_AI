@@ -314,7 +314,8 @@ internal sealed partial class CopilotService
                     flight.Status = $"Calculating takeoff performance for {available:N0} m of runway.";
                     if (flight.IntersectionPerformance == null)
                     {
-                        var tablet = A320TabletLoading.FromPlan(flight.Plan);
+                        var tablet = A320TabletLoading.FromPlan(flight.Plan,
+                            verifiedSayIntentionsIfr: state.SayIntentionsAtcActive && HasFullFlightIfr(state));
                         if (tablet == null)
                         {
                             StopAirborneAutomation(flight, "The SimBrief data required for takeoff calculation is missing.");
@@ -464,7 +465,7 @@ internal sealed partial class CopilotService
     {
         try
         {
-            var tablet = A320TabletLoading.FromPlan(flight.Plan)
+            var tablet = A320TabletLoading.FromPlan(flight.Plan, verifiedSayIntentionsIfr: HasVerifiedSayIntentionsIfr(flight))
                 ?? throw new InvalidOperationException("The active SimBrief plan is incomplete.");
             var token = flight.Cancellation.Token;
             var clearance = flight.SayIntentionsSession is { } session

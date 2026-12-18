@@ -7479,19 +7479,17 @@ internal sealed partial class CopilotService : Form
         int priority,
         string? stepId = null)
     {
-        if (SayIntentionsVoicePolicy.RequiresLowLatencyLocalVoice(stepId)
-            && _voiceCalloutQueue != null)
+        if (!_settings.UseSayIntentionsVoiceCallouts)
         {
-            _voiceCalloutQueue.Enqueue(phrase, priority);
+            _voiceCalloutQueue?.Enqueue(phrase, priority);
             return;
         }
 
         var sayIntentionsFlight = _sayIntentionsRuntime.Flight;
-        if (_settings.UseSayIntentionsVoiceCallouts && sayIntentionsFlight != null)
+        if (sayIntentionsFlight != null)
         {
             var callout = new SayIntentionsQueuedCallout(
                 phrase,
-                priority,
                 DateTime.UtcNow,
                 SayIntentionsVoicePolicy.MaxQueueAge(stepId));
             if (SayIntentionsVoicePolicy.BypassesQueue(stepId))
@@ -7510,8 +7508,7 @@ internal sealed partial class CopilotService : Form
             }
             return;
         }
-
-        _voiceCalloutQueue?.Enqueue(phrase, priority);
+        AppLog.Write($"Skipped SayIntentions callout while disconnected: {phrase}");
     }
 
     private async Task SendImmediateSayIntentionsCalloutAsync(
@@ -7539,11 +7536,10 @@ internal sealed partial class CopilotService : Form
                                    or ArgumentOutOfRangeException
                                    or ObjectDisposedException)
         {
-            AppLog.Write(
-                "Immediate SayIntentions takeoff callout unavailable; using local voice fallback.");
+            // The request may already have reached SayIntentions.
         }
 
-        _voiceCalloutQueue?.Enqueue(callout.Phrase, callout.Priority);
+        AppLog.Write($"SayIntentions did not confirm the takeoff callout: {callout.Phrase}");
     }
 
     private async Task PlaySayIntentionsCalloutAfterAsync(
@@ -7560,16 +7556,18 @@ internal sealed partial class CopilotService : Form
             AppLog.Write("A previous SayIntentions callout ended unexpectedly; continuing the voice queue.");
         }
 
-        await SayWithSayIntentionsOrFallbackAsync(flight, callout)
+        await PlaySayIntentionsCalloutAsync(flight, callout)
             .ConfigureAwait(false);
     }
 
-    private async Task SayWithSayIntentionsOrFallbackAsync(
+    private async Task PlaySayIntentionsCalloutAsync(
         SayIntentionsFlightContext flight,
         SayIntentionsQueuedCallout callout)
     {
         try
         {
+            if (!_settings.UseSayIntentionsVoiceCallouts
+                || _sayIntentionsRuntime.Flight?.SessionKey != flight.SessionKey) return;
             if (!await WaitForSayIntentionsIntercomQuietAsync(callout)
                     .ConfigureAwait(false))
             {
@@ -7577,6 +7575,8 @@ internal sealed partial class CopilotService : Form
                     $"Skipped stale SayIntentions callout while the intercom was occupied: {callout.Phrase}");
                 return;
             }
+            if (!_settings.UseSayIntentionsVoiceCallouts
+                || _sayIntentionsRuntime.Flight?.SessionKey != flight.SessionKey) return;
 
             if (await _sayIntentionsClient
                     .SayCopilotCalloutAsync(
@@ -7600,9 +7600,8 @@ internal sealed partial class CopilotService : Form
                                    or ObjectDisposedException)
         {
             // Never log the exception or request URI: SAPI authenticates in the query string.
-            AppLog.Write("SayIntentions voice unavailable; using local voice fallback.");
         }
-        _voiceCalloutQueue?.Enqueue(callout.Phrase, callout.Priority);
+        AppLog.Write($"SayIntentions did not confirm the callout: {callout.Phrase}");
     }
 
     private async Task<bool> WaitForSayIntentionsIntercomQuietAsync(
@@ -12263,6 +12262,7 @@ internal sealed partial class CopilotService : Form
         _sayIntentionsVoiceBox.CheckedChanged += (_, _) =>
         {
             _settings.UseSayIntentionsVoiceCallouts = _sayIntentionsVoiceBox.Checked;
+            if (_settings.UseSayIntentionsVoiceCallouts) _voiceCalloutQueue?.Clear();
             SettingsStore.Save(_settings);
         };
         preferencesPanel.Controls.Add(_sayIntentionsVoiceBox);
@@ -15583,7 +15583,7 @@ internal sealed partial class CopilotService : Form
         {
             MessageBox.Show(
                 this,
-                "The SayIntentions voice test was not accepted. The app will continue using its local voice fallback.",
+                "The SayIntentions voice test was not accepted. Turn off SayIntentions voices to use the local voice.",
                 "Voice test unavailable",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);

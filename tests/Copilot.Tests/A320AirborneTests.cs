@@ -117,8 +117,13 @@ public sealed class A320AirborneTests
     {
         Assert.AreEqual(250, A320TabletLoading.ReadSpeedLimit("KLM 1701 , Keep speed not above 250 knots."));
         Assert.AreEqual(210, A320TabletLoading.ReadSpeedLimit("Reduce speed to 210 knots."));
+        Assert.AreEqual(210, A320TabletLoading.ReadSpeedLimit("Speed 210 knots or less for sequencing."));
+        Assert.AreEqual(170, A320TabletLoading.ReadSpeedLimit("Slow to 170 knots for spacing, Airbus ahead."));
         Assert.AreEqual(0, A320TabletLoading.ReadSpeedLimit("Resume normal speed."));
+        Assert.AreEqual(0, A320TabletLoading.ReadSpeedLimit("Cancel speed restrictions"));
+        Assert.AreEqual(0, A320TabletLoading.ReadSpeedLimit("Speed restrictions have been lifted."));
         Assert.IsNull(A320TabletLoading.ReadSpeedLimit("Expect speed to 220 knots."));
+        Assert.IsNull(A320TabletLoading.ReadSpeedLimit("Expect speed 210 knots or less."));
         Assert.IsNull(A320TabletLoading.ReadSpeedLimit("Traffic passing 250 knots."));
     }
 

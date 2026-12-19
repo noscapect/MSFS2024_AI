@@ -34,9 +34,13 @@ internal sealed partial class A320TabletLoading
     internal static int? ReadSpeedLimit(string text)
     {
         if (Regex.IsMatch(text, @"\b(?:expect|unable|negative|do not)\b", RegexOptions.IgnoreCase)) return null;
-        if (Regex.IsMatch(text, @"\b(?:resume (?:own |normal |published )?speed|(?:cancel |no )speed restrictions?|speed restrictions? (?:cancelled|canceled|lifted))\b", RegexOptions.IgnoreCase)) return 0;
+        if (Regex.IsMatch(text, @"\b(?:resume (?:own |normal |published )?speed|(?:cancel |no )speed restrictions?|speed restrictions? (?:(?:are|were|have been) )?(?:cancelled|canceled|lifted))\b", RegexOptions.IgnoreCase)) return 0;
         var match = Regex.Match(text, @"\b(?:keep|maintain|reduce|limit)?\s*(?:your\s+)?speed\s+(?:at or below|not above|no more than|to|below|maximum)\s+(\d{2,3})\s*(?:knots?|kts?)\b", RegexOptions.IgnoreCase);
-        return match.Success && int.TryParse(match.Groups[1].Value, out var speed) && speed is >= 120 and <= 350 ? speed : null;
+        if (!match.Success)
+            match = Regex.Match(text, @"\b(?:speed\s+(\d{2,3})\s*(?:knots?|kts?)\s+or\s+(?:less|below)|(?:slow|reduce)\s+to\s+(\d{2,3})\s*(?:knots?|kts?))\b",
+                RegexOptions.IgnoreCase);
+        var target = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+        return match.Success && int.TryParse(target, out var speed) && speed is >= 120 and <= 350 ? speed : null;
     }
 
     internal static int? ReadClimbAltitude(string message) =>

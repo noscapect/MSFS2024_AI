@@ -194,7 +194,10 @@ internal sealed partial class CopilotService
             return;
         }
         if (RejectedSayIntentionsInstruction(text)) return;
-        if (A320TabletLoading.ReadSpeedLimit(text) is int speed) flight.AtcSpeedLimit = speed;
+        if (A320TabletLoading.ReadSpeedLimit(text) is int speed
+            && Interlocked.Exchange(ref flight.AtcSpeedLimit, speed) != speed)
+            AppendDashboardLog(speed == 0 ? "Full Flight cleared the SayIntentions speed restriction."
+                : $"Full Flight applied a SayIntentions speed ceiling of {speed} kt.");
         var descent = A320TabletLoading.ReadArrivalAltitude(text, flight.ClearedAltitude?.Feet ?? int.MaxValue);
         var altitude = descent ?? A320TabletLoading.ReadClimbAltitude(text);
         if (altitude.HasValue)

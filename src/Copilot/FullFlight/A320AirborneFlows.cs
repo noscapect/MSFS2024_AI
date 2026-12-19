@@ -42,6 +42,14 @@ internal static class A320AirborneFlows
         tuned && cleared && data.OnGround == 0 && data.Ap1Engaged && data.Ap2Light == 0
         && (data.ApproachArmed || data.IlsCaptured);
 
+    internal static bool UseOpenDescent(bool managedHeading, bool glideSlopeCaptured, bool descentClearance,
+        bool radarVector, bool plannedIntercept, bool approachRestricted) =>
+        !managedHeading && !glideSlopeCaptured && (descentClearance && radarVector || plannedIntercept && !approachRestricted);
+
+    internal static bool CanTrackArrivalHeading(A320FlightSensors data, bool landingVerified, bool vectorHasPriority) =>
+        data.Ap1Engaged && data.OnGround == 0 && !landingVerified && (vectorHasPriority
+            || !data.ApproachArmed && data.LocalizerCaptured == 0 && data.GlideSlopeCaptured == 0);
+
     // A lower ATC level can interrupt climb without starting the arrival.
     internal static bool CanEnterArrival(bool cruiseCompleted, double? distanceNm, double verticalSpeed,
         bool descentClearance, bool approachClearance) =>

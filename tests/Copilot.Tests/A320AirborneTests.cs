@@ -232,6 +232,9 @@ public sealed class A320AirborneTests
     [DataRow("KLM 1701, descend and maintain 2,000 ft.", 2000)]
     [DataRow("KLM 1701, descend to flight level 70.", 7000)]
     [DataRow("descend FL070", 7000)]
+    [DataRow("Descend now and maintain FL060.", 6000)]
+    [DataRow("Turn left heading 010, descend to altitude 5000 feet. QNH 984.", 5000)]
+    [DataRow("Fly heading 155, descend to altitude 3000 feet.", 3000)]
     [DataRow("Descend 7,000 feet.", 7000)]
     [DataRow("Expect descend FL070 in five minutes.", 0)]
     [DataRow("Do not descend FL070.", 0)]
@@ -240,6 +243,24 @@ public sealed class A320AirborneTests
     [DataRow("KLM 1701, descend via HELEN Two Alpha.", 0)]
     public void ReadsAnExplicitDescentClearance(string message, int altitude) =>
         Assert.AreEqual(altitude, A320TabletLoading.ReadDescentAltitude(message) ?? 0);
+
+    [TestMethod]
+    public void OpenDescentFollowsAnExplicitAltitudeOnVectorsBeforeGlideSlopeCapture()
+    {
+        Assert.IsTrue(A320AirborneFlows.UseOpenDescent(false, false, true, true, false, true));
+        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(true, false, true, true, false, false));
+        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(false, true, true, true, false, false));
+        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(false, false, false, true, false, false));
+    }
+
+    [TestMethod]
+    public void NewRadarVectorTakesPriorityOverArmedApproachBeforeAutoland()
+    {
+        var data = new A320FlightSensors { Ap1Light = 1, NativeApproachButton = 1 };
+        Assert.IsFalse(A320AirborneFlows.CanTrackArrivalHeading(data, landingVerified: false, vectorHasPriority: false));
+        Assert.IsTrue(A320AirborneFlows.CanTrackArrivalHeading(data, landingVerified: false, vectorHasPriority: true));
+        Assert.IsFalse(A320AirborneFlows.CanTrackArrivalHeading(data, landingVerified: true, vectorHasPriority: true));
+    }
 
     [TestMethod]
     [DataRow(50)]

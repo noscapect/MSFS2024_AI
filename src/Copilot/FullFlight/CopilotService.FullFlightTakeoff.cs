@@ -85,6 +85,10 @@ internal sealed partial class CopilotService
         public int ApproachAttempts;
         public bool LandingGuidanceVerified, TouchdownVerified, ApproachCommanded, ArrivalRadioVerified;
         public bool ApproachArmedVerified, SecondAutopilotVerified;
+        public int VerifiedDescentTarget;
+        public A320TabletLoading.ArrivalClearance? TrackedArrivalVector;
+        public DateTime ArrivalVectorReceived, NextApproachDisarm;
+        public bool ArrivalVectorTakesPriority;
         public readonly FullFlightGroundArrival GroundArrival = new();
         public double GoAroundStartAltitude;
         public bool GoAroundClimbVerified;

@@ -44,7 +44,7 @@ internal sealed partial class A320TabletLoading
 
     internal static int? ReadDescentAltitude(string message) =>
         IsExpectedDescent(message) || Regex.IsMatch(message, @"\b(?:do not|unable to|not cleared to)\s+descend\b", RegexOptions.IgnoreCase)
-            ? null : ReadAltitude(message, @"descend(?:\s+and\s+maintain|\s+to)?");
+            ? null : ReadAltitude(message, @"descend(?:\s+now)?(?:\s+(?:and\s+)?maintain|\s+to)?");
 
     internal static int? ReadArrivalAltitude(string message, int currentClearance)
     {
@@ -91,7 +91,7 @@ internal sealed partial class A320TabletLoading
 
     private static int? ReadAltitude(string message, string instruction)
     {
-        var match = Regex.Match(message, @"\b" + instruction + @"\s+(?:(?:flight level|FL)\s*([0-9]{2,3})\b|([0-9,]+)\s*(?:ft\b|feet\b))",
+        var match = Regex.Match(message, @"\b" + instruction + @"\s+(?:(?:flight level|FL)\s*([0-9]{2,3})\b|(?:altitude\s+)?([0-9,]+)\s*(?:ft\b|feet\b))",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!match.Success) return null;
         var level = match.Groups[1].Success;

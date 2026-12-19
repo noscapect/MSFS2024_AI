@@ -7416,8 +7416,8 @@ internal sealed partial class CopilotService : Form
             return;
         }
 
-        DispatchVoiceCallout(phrase, GetCalloutPriority(step.Id), step.Id);
-        AppendDashboardLog($"Voice callout at command: {phrase}");
+        if (DispatchVoiceCallout(phrase, GetCalloutPriority(step.Id), step.Id))
+            AppendDashboardLog($"Voice callout at command: {phrase}");
     }
 
     private void SpeakProcedureCallout(ProcedureStep step)
@@ -7448,8 +7448,8 @@ internal sealed partial class CopilotService : Form
 
         try
         {
-            DispatchVoiceCallout(phrase, GetCalloutPriority(step.Id), step.Id);
-            AppendDashboardLog($"Voice callout: {phrase}");
+            if (DispatchVoiceCallout(phrase, GetCalloutPriority(step.Id), step.Id))
+                AppendDashboardLog($"Voice callout: {phrase}");
         }
         catch (InvalidOperationException ex)
         {
@@ -7473,19 +7473,21 @@ internal sealed partial class CopilotService : Form
             return;
         }
 
-        DispatchVoiceCallout(phrase, 60);
-        AppendDashboardLog($"Voice callout: {phrase}");
+        if (DispatchVoiceCallout(phrase, 60))
+            AppendDashboardLog($"Voice callout: {phrase}");
     }
 
-    private void DispatchVoiceCallout(
+    private bool DispatchVoiceCallout(
         string phrase,
         int priority,
         string? stepId = null)
     {
+        if (SayIntentionsVoicePolicy.UsesAutomaticTakeoffCallout(_settings.UseSayIntentionsVoiceCallouts, stepId))
+            return false;
         if (!_settings.UseSayIntentionsVoiceCallouts)
         {
             _voiceCalloutQueue?.Enqueue(phrase, priority);
-            return;
+            return _voiceCalloutQueue != null;
         }
 
         var sayIntentionsFlight = _sayIntentionsRuntime.Flight;
@@ -7500,7 +7502,7 @@ internal sealed partial class CopilotService : Form
                 _ = SendImmediateSayIntentionsCalloutAsync(
                     sayIntentionsFlight,
                     callout);
-                return;
+                return true;
             }
             lock (_sayIntentionsVoiceQueueSync)
             {
@@ -7509,9 +7511,10 @@ internal sealed partial class CopilotService : Form
                     sayIntentionsFlight,
                     callout);
             }
-            return;
+            return true;
         }
         AppLog.Write($"Skipped SayIntentions callout while disconnected: {phrase}");
+        return false;
     }
 
     private async Task SendImmediateSayIntentionsCalloutAsync(

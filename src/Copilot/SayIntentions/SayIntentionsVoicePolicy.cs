@@ -2,11 +2,12 @@ namespace Msfs2024Ai.Copilot.SayIntentions;
 
 internal static class SayIntentionsVoicePolicy
 {
+    public static bool UsesAutomaticTakeoffCallout(bool sayIntentionsVoicesEnabled, string? stepId) =>
+        sayIntentionsVoicesEnabled && stepId is ("fo-100-knots" or "hundred-knots"
+            or "fo-v1" or "v1" or "fo-rotate" or "rotate" or "positive-climb" or "airborne");
+
     public static bool BypassesQueue(string? stepId) =>
-        stepId is "captain-takeoff" or "thrust-set"
-            or "fo-100-knots" or "hundred-knots"
-            or "fo-v1" or "v1"
-            or "fo-rotate" or "rotate";
+        stepId is "captain-takeoff" or "thrust-set";
 
     public static TimeSpan MaxQueueAge(string? stepId)
     {

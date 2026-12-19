@@ -46,12 +46,22 @@ public sealed class SayIntentionsVoicePolicyTests
 
     [DataTestMethod]
     [DataRow("thrust-set")]
-    [DataRow("fo-100-knots")]
-    [DataRow("fo-v1")]
-    [DataRow("fo-rotate")]
+    [DataRow("captain-takeoff")]
     public void TakeoffCalloutsBypassOlderVoiceQueueWork(string stepId)
     {
         Assert.IsTrue(SayIntentionsVoicePolicy.BypassesQueue(stepId));
+        Assert.IsFalse(SayIntentionsVoicePolicy.UsesAutomaticTakeoffCallout(true, stepId));
+    }
+
+    [DataTestMethod]
+    [DataRow("fo-100-knots")]
+    [DataRow("fo-v1")]
+    [DataRow("fo-rotate")]
+    [DataRow("positive-climb")]
+    public void NativeSayIntentionsTakeoffCallsAreOnlyDelegatedWhenItsVoicesAreEnabled(string stepId)
+    {
+        Assert.IsTrue(SayIntentionsVoicePolicy.UsesAutomaticTakeoffCallout(true, stepId));
+        Assert.IsFalse(SayIntentionsVoicePolicy.UsesAutomaticTakeoffCallout(false, stepId));
     }
 
     [TestMethod]

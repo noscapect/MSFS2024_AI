@@ -8,6 +8,22 @@ namespace Copilot.Tests;
 public sealed class A320TaxiTests
 {
     [TestMethod]
+    public void SayIntentionsTaxiClearanceReadsHyphenatedTaxiwayNames()
+    {
+        var clearance = A320TabletLoading.ParseSayIntentionsTaxiClearance(
+            "Taxi to holding point runway 25R via Inner four, Inner five, Inner six, Outer seven, Bravo-one. Information Sierra copied.");
+        Assert.IsNotNull(clearance);
+        Assert.AreEqual("25R", clearance!.Runway);
+        CollectionAssert.AreEqual(new[] { "INN4", "INN5", "INN6", "OUT7", "B1" }, clearance.Taxiways.ToArray());
+
+        var arrival = A320TabletLoading.ParseArrivalTaxiClearance(
+            "Taxi to gate Bravo three-six via X-ray-one, Whiskey four-one.");
+        Assert.IsNotNull(arrival);
+        Assert.AreEqual("B36", arrival!.Stand);
+        CollectionAssert.AreEqual(new[] { "X1", "W41" }, arrival.Taxiways.ToArray());
+    }
+
+    [TestMethod]
     public void SayIntentionsBrusselsClearanceStopsAtEchoSix()
     {
         var clearance = A320TabletLoading.ParseSayIntentionsTaxiClearance(

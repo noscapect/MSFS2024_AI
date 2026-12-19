@@ -101,7 +101,8 @@ internal sealed partial class A320TabletLoading
 
     private static string? DecodeSayIntentionsTaxiway(string text)
     {
-        var words = Regex.Split(text.Trim().ToUpperInvariant().Replace("X-RAY", "XRAY"), @"\s+");
+        var spoken = Regex.Replace(text.Trim().ToUpperInvariant(), @"\bX[\p{Pd}\s]+RAY\b", "XRAY");
+        var words = Regex.Split(spoken, @"[\s\p{Pd}]+");
         var prefix = words[0] switch
         {
             "INNER" => "INN",

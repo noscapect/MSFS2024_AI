@@ -56,6 +56,17 @@ internal sealed partial class CopilotService
         if (!string.Equals(flight.OriginIcao, plan.OriginIcao, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(flight.DestinationIcao, plan.DestinationIcao, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The SayIntentions flight airports differ from the active SimBrief plan.");
+        if (typeof(T) == typeof(A320TabletLoading.TakeoffAuthority))
+        {
+            var history = await _sayIntentionsClient.GetCommunicationsAsync(flight, token);
+            token.ThrowIfCancellationRequested();
+            if (CurrentSayIntentionsTakeoffClearance(history, DateTimeOffset.UtcNow, TimeSpan.FromMinutes(2)) is { } recent
+                && parse(recent.OutgoingMessage) is { } existing)
+            {
+                AppendDashboardLog("Full Flight reused the current SayIntentions Tower takeoff clearance.");
+                return existing;
+            }
+        }
         if (typeof(T) == typeof(A320TaxiClearance))
         {
             var history = await _sayIntentionsClient.GetCommunicationsAsync(flight, token);
@@ -87,6 +98,15 @@ internal sealed partial class CopilotService
             if (_sayIntentionsRuntime.Flight?.SessionKey != flight.SessionKey)
                 throw new InvalidOperationException("The active SayIntentions flight changed during the clearance request.");
             var history = await _sayIntentionsClient.GetCommunicationsAsync(flight, token);
+            if (typeof(T) == typeof(A320TabletLoading.TakeoffAuthority))
+            {
+                var now = DateTimeOffset.UtcNow;
+                if (CurrentSayIntentionsTakeoffClearance(history, now, now - started + TimeSpan.FromSeconds(1)) is { } latest
+                    && parse(latest.OutgoingMessage) is { } authority)
+                    return authority;
+                await Task.Delay(TimeSpan.FromSeconds(2), token);
+                continue;
+            }
             foreach (var reply in history.OrderByDescending(item => item.Id))
             {
                 if (!reply.Channel.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
@@ -102,6 +122,21 @@ internal sealed partial class CopilotService
 
     private static bool RejectedSayIntentionsInstruction(string text) => Regex.IsMatch(text,
         @"\b(?:expect|unable|negative|cancel(?:led|ed)?|not cleared|do not)\b", RegexOptions.IgnoreCase);
+
+    internal static SayIntentionsCommunication? CurrentSayIntentionsTakeoffClearance(
+        IEnumerable<SayIntentionsCommunication> history, DateTimeOffset now, TimeSpan maximumAge)
+    {
+        foreach (var reply in history.Where(item => item.Channel.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
+            && SayIntentionsAtcResponseClassifier.IsRecent(item.TimestampUtc, now, maximumAge)).OrderByDescending(item => item.Id))
+        {
+            var text = reply.OutgoingMessage;
+            if (Regex.IsMatch(text,
+                @"\b(?:cancel(?:led|ed)? (?:the )?take[- ]?off|take[- ]?off clearance (?:is )?cancel(?:led|ed)|hold (?:short|position)|line up and wait|stop immediately|(?:not cleared|unable) for take[- ]?off)\b",
+                RegexOptions.IgnoreCase)) return null;
+            if (!RejectedSayIntentionsInstruction(text) && A320TabletLoading.ReadTakeoffRunway(text) != null) return reply;
+        }
+        return null;
+    }
 
     private async Task RequestSayIntentionsLandingAsync(FullFlightAirborne flight)
     {

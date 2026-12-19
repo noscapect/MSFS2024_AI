@@ -7,6 +7,34 @@ namespace Copilot.Tests;
 public sealed class SayIntentionsAtcResponseClassifierTests
 {
     [TestMethod]
+    public void TakeoffClearanceIssuedDuringTaxiCanBeReusedUntilSuperseded()
+    {
+        var now = new DateTimeOffset(2026, 12, 19, 14, 7, 37, TimeSpan.Zero);
+        var age = TimeSpan.FromMinutes(2);
+        var clearance = new SayIntentionsCommunication
+        {
+            Id = 40, Channel = "COM1", TimestampUtc = now.AddSeconds(-16).ToString("O"),
+            OutgoingMessage = "Brussels Tower, Runway 25R, Winds 180 at 11, cleared for takeoff."
+        };
+        var readback = new SayIntentionsCommunication
+        {
+            Id = 41, Channel = "COM1", TimestampUtc = now.AddSeconds(-12).ToString("O"),
+            IncomingMessage = "Runway 25R, cleared for takeoff."
+        };
+        var hold = new SayIntentionsCommunication
+        {
+            Id = 42, Channel = "COM1", TimestampUtc = now.AddSeconds(-4).ToString("O"),
+            OutgoingMessage = "Hold short of runway 25R."
+        };
+        Assert.AreSame(clearance, Msfs2024Ai.Copilot.CopilotService.CurrentSayIntentionsTakeoffClearance(
+            new[] { clearance, readback }, now, age));
+        Assert.IsNull(Msfs2024Ai.Copilot.CopilotService.CurrentSayIntentionsTakeoffClearance(
+            new[] { clearance, readback, hold }, now, age));
+        Assert.IsNull(Msfs2024Ai.Copilot.CopilotService.CurrentSayIntentionsTakeoffClearance(
+            new[] { clearance }, now.AddMinutes(2), age));
+    }
+
+    [TestMethod]
     public void RecentCommunicationUsesUtcTimestampAndBoundedAge()
     {
         var now = new DateTimeOffset(2026, 7, 18, 22, 35, 0, TimeSpan.Zero);

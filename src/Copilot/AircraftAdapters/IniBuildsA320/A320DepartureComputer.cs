@@ -7,7 +7,15 @@ namespace Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 internal sealed partial class A320TabletLoading
 {
     internal sealed record ArrivalIls(int FrequencyHz, double Course, int? ThresholdFeet, int? InterceptFeet,
-        double? Latitude = null, double? Longitude = null, double? TrueCourse = null, double ThresholdOffsetNm = 0);
+        double? Latitude = null, double? Longitude = null, double? TrueCourse = null, double ThresholdOffsetNm = 0,
+        string Runway = "", string Suffix = "", string Star = "", string FinalFixes = "", string TransitionFixes = "")
+    {
+        public bool IsFinalFix(string? waypoint) => ContainsFix(FinalFixes, waypoint);
+        public bool IsApproachFix(string? waypoint) => IsFinalFix(waypoint) || ContainsFix(TransitionFixes, waypoint);
+
+        private static bool ContainsFix(string fixes, string? waypoint) => !string.IsNullOrWhiteSpace(waypoint)
+            && fixes.Split(',').Contains(waypoint!.Trim(), StringComparer.OrdinalIgnoreCase);
+    }
 
     internal static int NormalizeIlsHz(int frequency) => (int)Math.Round(frequency / 50000.0) * 50000;
 
@@ -56,20 +64,21 @@ internal sealed partial class A320TabletLoading
         return "ready";
         """;
 
-    internal async Task<ArrivalIls> ReadArrivalIlsAsync(string airport, string runway, CancellationToken token)
+    internal async Task<ArrivalIls> ReadArrivalIlsAsync(string airport, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var serializer = CreateSerializer();
         using var socket = await ConnectAsync(serializer, timeout.Token).ConfigureAwait(false);
-        var expected = serializer.Serialize(new { airports = _airports, airport, runway });
+        var expected = serializer.Serialize(new { airports = _airports, airport, request = Guid.NewGuid().ToString("N") });
         var expression = BuildTabletExpression(expected, "arrival-ils", ArrivalFacilityControls);
         var request = 0;
         var response = await WaitForComputerAsync(action => EvaluateTabletAsync(socket, serializer, ++request,
-            expression, timeout.Token), "arrival-ils", "ready:", "No ILS facility was available for the assigned runway.",
+            expression, timeout.Token), "arrival-ils", "ready:", "Could not verify an active FMGS ILS procedure and its runway facility.",
             timeout.Token, acceptPrefix: true).ConfigureAwait(false);
         var fields = response.Split(':');
-        if (fields.Length != 9 || !int.TryParse(fields[1], out var frequency) || frequency is < 108099500 or > 111950500
+        if (fields.Length != 14 || !Regex.IsMatch(fields[9], @"\A(?:0[1-9]|[12][0-9]|3[0-6])[LCR]?\z")
+            || !int.TryParse(fields[1], out var frequency) || frequency is < 108099500 or > 111950500
             || !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var course)
             || course is < 0 or >= 360 || double.IsNaN(course))
             throw new InvalidOperationException("The runway ILS frequency or course is invalid.");
@@ -81,13 +90,18 @@ internal sealed partial class A320TabletLoading
         return new ArrivalIls(channel, course,
             int.TryParse(fields[3], out var elevation) && elevation is >= -1500 and <= 15000 ? elevation : null,
             int.TryParse(fields[4], out var intercept) && intercept is >= 1000 and <= 20000 ? intercept : null,
-            Coordinate(5, 90), Coordinate(6, 180), Coordinate(7, 360), Coordinate(8, 2) ?? 0);
+            Coordinate(5, 90), Coordinate(6, 180), Coordinate(7, 360), Coordinate(8, 2) ?? 0,
+            fields[9], fields[10], fields[11], fields[12], fields[13]);
     }
 
     private const string ArrivalFacilityControls = """
         let session = window.__vfoArrivalFacility;
         if (!session) {
             session = window.__vfoArrivalFacility = {};
+            session.routes = RegisterViewListener("JS_LISTENER_PLANNEDROUTE", () => {
+                session.routes.on("AvionicsRouteRequestResponse", (route, id) => session.routeResponse = { route, id });
+                session.routesReady = true;
+            });
             session.listener = RegisterViewListener("JS_LISTENER_FACILITY", () => {
                 session.listener.on("SendAirport", airport => {
                     if (airport.icaoStruct && airport.icaoStruct.ident === session.airport
@@ -96,7 +110,23 @@ internal sealed partial class A320TabletLoading
                 session.ready = true;
             });
         }
-        if (!session.ready) return "waiting";
+        if (!session.ready || !session.routesReady) return "waiting";
+        if (session.routeRequest !== expected.request) {
+            session.routeRequest = expected.request;
+            session.routeResponse = null;
+            session.routeId = null;
+            session.routeFailed = false;
+            Coherent.call("REQUEST_AVIONICS_ROUTE").then(id => session.routeId = id, () => session.routeFailed = true);
+            return "waiting";
+        }
+        if (session.routeFailed) return "unavailable";
+        if (!session.routeResponse || session.routeId !== session.routeResponse.id) return "waiting";
+        const route = session.routeResponse.route;
+        const approach = route && route.approach;
+        if (!route || route.destinationAirport?.ident !== expected.airport || approach?.type !== "ILS" || !approach.runway)
+            return "unavailable";
+        const activeRunway = String(approach.runway.number).padStart(2, "0") + (approach.runway.designator || "");
+        const suffix = approach.suffix || "";
         if (session.airport !== expected.airport || (!session.facility && Date.now() - session.requestedAt > 2500)) {
             session.airport = expected.airport;
             session.facility = null;
@@ -111,25 +141,38 @@ internal sealed partial class A320TabletLoading
             const ends = runway.designation.split("-");
             const primary = ends[0].padStart(2, "0") + (designators[runway.designatorCharPrimary] || "");
             const secondary = (ends[1] || "").padStart(2, "0") + (designators[runway.designatorCharSecondary] || "");
-            const ils = primary === expected.runway ? runway.primaryILSFrequency
-                : secondary === expected.runway ? runway.secondaryILSFrequency : null;
+            const ils = primary === activeRunway ? runway.primaryILSFrequency
+                : secondary === activeRunway ? runway.secondaryILSFrequency : null;
             if (!ils || !(ils.freqMHz > 0)) continue;
-            const elevation = primary === expected.runway ? runway.primaryElevation : runway.secondaryElevation;
+            const elevation = primary === activeRunway ? runway.primaryElevation : runway.secondaryElevation;
             const threshold = Number.isFinite(elevation) ? elevation : runway.elevation;
             const fixes = [];
+            const finalFixes = new Set();
+            const transitionFixes = new Set();
+            const fixIdent = leg => leg.fixIcaoStruct?.ident || String(leg.fixIcao || "").slice(7).trim();
             for (const app of session.facility.approaches || []) {
                 const end = String(app.runwayNumber).padStart(2, "0")
                     + (designators[app.runwayDesignation === undefined ? app.runwayDesignator : app.runwayDesignation] || "");
-                if (app.approachType !== 4 || end !== expected.runway) continue;
+                if (app.approachType !== 4 || end !== activeRunway || (app.approachSuffix || "") !== suffix) continue;
                 const faf = (app.finalLegs || []).find(leg => (leg.fixTypeFlags & 8) !== 0);
                 if (faf && faf.altitude1 > 0) fixes.push(Math.round(faf.altitude1 / 0.3048));
+                for (const leg of app.finalLegs || []) {
+                    const ident = fixIdent(leg);
+                    if (ident) finalFixes.add(ident);
+                }
+                const transition = (app.transitions || []).find(item => item.name === route.approachTransition);
+                for (const leg of transition?.legs || []) {
+                    const ident = fixIdent(leg);
+                    if (ident) transitionFixes.add(ident);
+                }
             }
             return ["ready", Math.round(ils.freqMHz * 1000000), ils.localizerCourse,
                 Number.isFinite(threshold) ? Math.round(threshold / 0.3048) : "",
                 fixes.length ? Math.max(...fixes) : "", runway.latitude, runway.longitude,
-                (runway.direction + (primary === expected.runway ? 0 : 180)) % 360,
-                (runway.length / 2 - ((primary === expected.runway ? runway.primaryThresholdLength
-                    : runway.secondaryThresholdLength) || 0)) / 1852].join(":");
+                (runway.direction + (primary === activeRunway ? 0 : 180)) % 360,
+                (runway.length / 2 - ((primary === activeRunway ? runway.primaryThresholdLength
+                    : runway.secondaryThresholdLength) || 0)) / 1852, activeRunway, suffix, route.arrival || "",
+                [...finalFixes].join(","), [...transitionFixes].join(",")].join(":");
         }
         return "unavailable";
         """;

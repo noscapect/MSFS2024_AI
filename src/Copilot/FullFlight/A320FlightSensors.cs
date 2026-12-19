@@ -17,11 +17,13 @@ internal struct A320FlightSensors
         Engine1AntiIce, Engine2AntiIce, V1, Vr, V2, RunwayLength, RudderDeflection,
         FlapLimit, FlapHandle, LeftSlat, RightSlat, LeftFlap, RightFlap, Aileron, CaptainBaroMode, FirstOfficerBaroMode;
     public double MagneticHeading, Ap2Light, ApproachHold, ApproachArm, LocalizerCaptured, GlideSlopeCaptured,
-        SelectedHeading, SelectedSpeed, LandingWeightKg, AltitudeThousands, CaptainLs, FirstOfficerLs,
+        SelectedHeading, SelectedSpeed, AltitudeThousands, CaptainLs, FirstOfficerLs,
         Nav3Mhz, Nav3Loc, Nav3Gs, Nav4Mhz, Nav4Loc, Nav4Gs, SpoilerHandle,
         SpeedDot, SpeedDashed, AutoThrottleActive, AutoThrottleArmed, NativeAtOn, NativeAthrLight,
         Nav3Cdi, Nav3Gsi, Nav4Cdi, Nav4Gsi, NativeApproachButton, GsxDeboarding;
     public double McduFlexTemperature, ActiveFlexTemperature, PerfUplinkPending, NativeFlexDetent, NativeTogaDetent, FlexTargetN1;
+    public double NativeVapp, NativeManagedSpeed;
+    public int? PerfApproachVapp => NativeVapp is >= 100 and <= 190 ? (int)Math.Round(NativeVapp) : null;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string NextWaypoint;
 
     public bool FlapsClean => Math.Abs(FlapHandle) < 0.1
@@ -98,7 +100,7 @@ internal struct A320FlightSensors
             ("PLANE HEADING DEGREES MAGNETIC", "Degrees"), ("L:INI_AP2_ON", "Number"),
             ("AUTOPILOT APPROACH HOLD", "Bool"), ("AUTOPILOT APPROACH ARM", "Bool"),
             ("AUTOPILOT APPROACH CAPTURED", "Bool"), ("AUTOPILOT GLIDESLOPE ACTIVE", "Bool"),
-            ("AUTOPILOT HEADING LOCK DIR", "Degrees"), ("AUTOPILOT AIRSPEED HOLD VAR", "Knots"), ("TOTAL WEIGHT", "Kilograms"),
+            ("AUTOPILOT HEADING LOCK DIR", "Degrees"), ("AUTOPILOT AIRSPEED HOLD VAR", "Knots"),
             ("L:INI_ALTITUDE_STATE", "Number"),
             ("L:INI_LS_CAPTAIN", "Bool"), ("L:INI_LS_FO", "Bool"),
             ("NAV ACTIVE FREQUENCY:3", "MHz"), ("NAV HAS LOCALIZER:3", "Bool"), ("NAV HAS GLIDE SLOPE:3", "Bool"),
@@ -111,7 +113,8 @@ internal struct A320FlightSensors
             ("NAV CDI:4", "Number"), ("NAV GSI:4", "Number"), ("L:INI_APPROACH_BUTTON", "Number"),
             ("L:FSDT_GSX_DEBOARDING_STATE", "Number"),
             ("L:FMGS_FLEX_PERF", "Number"), ("L:INI_FLEX_TEMPERATURE", "Number"), ("L:FMGS_SEND_TO_PERF", "Number"),
-            ("L:INI_LEVER_IN_FLEX_MCT", "Number"), ("L:INI_LEVER_IN_TOGA", "Number"), ("L:INI_THRUST_FLEX_N1", "Number")
+            ("L:INI_LEVER_IN_FLEX_MCT", "Number"), ("L:INI_LEVER_IN_TOGA", "Number"), ("L:INI_THRUST_FLEX_N1", "Number"),
+            ("L:INI_VAPP_SPEED", "Knots"), ("L:INI_MANAGED_SPEED", "Knots")
         })
             connection.AddToDataDefinition(Data.Flight, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0, SimConnect.SIMCONNECT_UNUSED);
         connection.AddToDataDefinition(Data.Flight, "GPS WP NEXT ID", null, SIMCONNECT_DATATYPE.STRING32, 0,

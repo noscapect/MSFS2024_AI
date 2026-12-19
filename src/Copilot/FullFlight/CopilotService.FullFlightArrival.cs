@@ -14,6 +14,11 @@ internal sealed partial class CopilotService
             Volatile.Write(ref flight.LandingClearance, clearance);
             return;
         }
+        if (clearance.ResumeNavigation && Interlocked.Exchange(ref flight.ArrivalVector, null) != null)
+        {
+            Volatile.Write(ref flight.ResumeManagedDescent, true);
+            AppLog.Write("Full Flight received clearance to resume FMGS navigation.");
+        }
         if (clearance.Heading is int heading)
         {
             var vector = Volatile.Read(ref flight.ArrivalVector);
@@ -27,6 +32,7 @@ internal sealed partial class CopilotService
         var existing = Volatile.Read(ref flight.ApproachClearance);
         if (existing?.Runway == clearance.Runway && !clearance.AltitudeRestricted)
             return; // A duplicate readback cannot erase a subsequent altitude assignment.
+        Volatile.Write(ref flight.AltitudeAtApproachClearance, Volatile.Read(ref flight.ClearedAltitude));
         Volatile.Write(ref flight.ApproachClearance, clearance);
     }
 
@@ -42,14 +48,15 @@ internal sealed partial class CopilotService
 
         var data = flight.Sensors;
         if (!data.Ap1Engaged) return;
+        if (flight.PendingAltitude == 0 && data.LocalizerCaptured == 0) LoadFullFlightArrivalIls(flight, now);
         var approach = Volatile.Read(ref flight.ApproachClearance);
         var landing = Volatile.Read(ref flight.LandingClearance);
-        var runway = flight.Plan.DestinationRunway;
+        var runway = flight.ArrivalRunway;
         var conflict = approach != null && approach.Runway != runway || landing != null && landing.Runway != runway;
         if (conflict && !flight.ReportedConflict)
         {
             flight.ReportedConflict = true;
-            AppendDashboardLog($"Full Flight retaining planned ILS {runway}. Simulator ATC runway differs. Matching landing clearance still required.");
+            AppendDashboardLog($"Full Flight active FMGS runway {runway} differs from ATC. Waiting for the cleared ILS to be loaded.");
         }
         if (approach?.Runway != runway) approach = null;
         if (landing?.Runway != runway) landing = null;
@@ -66,23 +73,21 @@ internal sealed partial class CopilotService
             state.ApproachDistanceToTouchdownNm = distance;
             state.ApproachDistanceSource = "planned runway threshold";
         }
-        if (distance is >= 0 and <= 30 && data.Agl <= 12000)
-            SetFullFlightArrivalSpeed(flight, data, ArrivalSpeedTarget(state, data.LandingWeightKg, distance.Value), now);
-
         if ((data.CaptainLs == 0 || data.FirstOfficerLs == 0) && now >= flight.NextLsCommand)
         {
             flight.NextLsCommand = now.AddSeconds(5);
             if (data.CaptainLs == 0) SendA320FlightCommand("1 (>L:INI_LS_CAPTAIN)");
             if (data.FirstOfficerLs == 0) SendA320FlightCommand("1 (>L:INI_LS_FO)");
         }
-        if (flight.ArrivalIls == null && flight.PendingAltitude == 0) LoadFullFlightArrivalIls(flight, runway, now);
         var courseError = flight.ArrivalIls is { } knownIls
             ? Math.Abs(TaxiPosition.Turn(data.MagneticHeading, knownIls.Course)) : double.PositiveInfinity;
-        var plannedFinal = GuidePlannedFinal(flight, data, flight.ArrivalIls, final, courseError, conflict, now);
-        if (flight.Stage == DepartureStage.GoAround) return;
-        if (flight.ArrivalIls is not { } ils)
+        var vectorIntercept = GuideArrivalVector(flight, data, flight.ArrivalIls, final, courseError, approach != null && !conflict, now);
+        if (flight.ArrivalIls is not { } ils || conflict)
         {
-            flight.Status = $"Loading ILS {runway} from simulator navdata.";
+            flight.Status = conflict ? "Waiting for the ATC-cleared ILS in the active FMGS route."
+                : "Verifying the active FMGS approach and ILS facility.";
+            if (data.Agl is > 0 and <= 500 && distance is >= 0 and <= 3)
+                BeginFullFlightGoAround(flight, flight.Status, now);
             return;
         }
         state.FullFlightArrivalIlsReady = true;
@@ -97,17 +102,10 @@ internal sealed partial class CopilotService
             StartProcedure(A320AirborneFlows.ApproachAndLanding);
         }
 
-        var prior = Volatile.Read(ref flight.ClearedAltitude);
-        var canIntercept = plannedFinal || approach != null && !conflict && (final == null || final.Value.Inbound);
-        if (canIntercept && prior != null && flight.InterceptAltitude == 0 && !flight.LandingGuidanceVerified
-            && A320AirborneFlows.InterceptTarget(ils.ThresholdFeet, ils.InterceptFeet,
-                final?.Along ?? distance, courseError, data.Altitude, prior.Feet,
-                approach?.AltitudeRestricted == true, data.GlideSlopeCaptured != 0) is int target)
-        {
-            flight.InterceptAltitude = target;
-            flight.NextAltitudeRetry = default;
-            AppendDashboardLog($"Full Flight ILS {runway}: planning {target} ft intercept at {distance:F1} NM, runway elevation {ils.ThresholdFeet} ft, FAF {ils.InterceptFeet?.ToString() ?? "unavailable"}.");
-        }
+        var managedFinal = Volatile.Read(ref flight.ArrivalVector) == null
+            && (data.ApproachArmed || data.LocalizerCaptured != 0
+                || data.ManagedHeading && ils.IsFinalFix(data.NextWaypoint));
+        var canIntercept = vectorIntercept || managedFinal && approach != null;
 
         // A320 VOR autotuning can change NAV1/2 independently of the ILS.
         // Match frequency and signal on the same receiver.
@@ -141,7 +139,7 @@ internal sealed partial class CopilotService
             && data.Altitude - threshold > 50 + beamDistance.Value * 318 + 100;
         if (!flight.ArrivalVectorTakesPriority
             && (final == null || final.Value.Inbound && (courseError <= 45 || flight.ArrivalVectorClearedToJoin))
-            && A320AirborneFlows.CanArmIls(receivers.Tuned, receivers.Localizer, canIntercept || landing != null,
+            && A320AirborneFlows.CanArmIls(receivers.Tuned, receivers.Localizer, canIntercept,
                 distance, courseError, data.ApproachArmed, data.IlsCaptured)
             && data.GlideSlopeCaptured == 0
             && now >= flight.NextApproachAttempt)
@@ -158,7 +156,7 @@ internal sealed partial class CopilotService
             AppendDashboardLog($"Full Flight verified APPR for ILS {runway} at {distance:F1} NM.");
         }
         else if (!data.ApproachArmed) flight.ApproachArmedVerified = false;
-        if (!flight.ArrivalVectorTakesPriority && A320AirborneFlows.CanEngageArrivalAp2(data, ilsTuned, canIntercept || landing != null)
+        if (!flight.ArrivalVectorTakesPriority && A320AirborneFlows.CanEngageArrivalAp2(data, ilsTuned, canIntercept)
             && now >= flight.NextSecondAutopilot)
         {
             flight.NextSecondAutopilot = now.AddSeconds(4);
@@ -181,13 +179,16 @@ internal sealed partial class CopilotService
             flight.RequestedSayIntentionsLanding = true;
             _ = RequestSayIntentionsLandingAsync(flight);
         }
-        if (autoland && configured && landing?.Runway == runway && courseError <= 15 && !flight.LandingGuidanceVerified)
+        var vapp = data.PerfApproachVapp;
+        var speedReady = vapp.HasValue && data.Ias >= vapp.Value - 5 && data.Ias <= vapp.Value + 15;
+        if (autoland && configured && speedReady && approach != null && landing?.Runway == runway
+            && courseError <= 15 && !flight.LandingGuidanceVerified)
         {
             flight.LandingGuidanceVerified = true;
-            AppendDashboardLog($"Full Flight verified ILS {runway} capture, both autopilots, landing configuration and Tower clearance.");
+            AppendDashboardLog($"Full Flight verified ILS {runway} capture, both autopilots, PERF APPR VAPP {vapp} kt, landing configuration and Tower clearance.");
         }
         // LAND/FLARE may supersede LOC/G/S annunciations close to the runway.
-        if (height > 350 && (!autoland || !configured || landing?.Runway != runway)) flight.LandingGuidanceVerified = false;
+        if (height > 350 && (!autoland || !configured || !speedReady || landing?.Runway != runway)) flight.LandingGuidanceVerified = false;
         if (flight.LandingGuidanceVerified && height is > 0 and <= 35 && !data.Idle)
             SendFlightThrottle(flight.Throttle.Commands(0));
 
@@ -195,7 +196,7 @@ internal sealed partial class CopilotService
         var aboveGlidepathAtThreshold = height > 900 && distance is >= 0 and <= 1.2 && !data.IlsCaptured;
         if (!flight.LandingGuidanceVerified && (tooLowWithoutAutoland || aboveGlidepathAtThreshold))
         {
-            BeginFullFlightGoAround(flight, $"ILS {runway} autoland did not verify (LOC {(data.LocalizerCaptured != 0)}, G/S {(data.GlideSlopeCaptured != 0)}, AP2 {(data.Ap2Light == 1)}, landing clearance {(landing != null)}, landing configuration {configured}).", now);
+            BeginFullFlightGoAround(flight, $"ILS {runway} autoland did not verify (LOC {(data.LocalizerCaptured != 0)}, G/S {(data.GlideSlopeCaptured != 0)}, AP2 {(data.Ap2Light == 1)}, landing clearance {(landing != null)}, landing configuration {configured}, IAS {data.Ias:F0}, VAPP {vapp?.ToString() ?? "unavailable"}).", now);
             return;
         }
 
@@ -204,28 +205,24 @@ internal sealed partial class CopilotService
             : data.IlsCaptured ? $"Tracking ILS {runway} LOC and G/S. Checking autoland requirements."
             : data.LocalizerCaptured != 0 ? $"Tracking ILS {runway} LOC. Waiting for G/S."
             : !ilsTuned ? (receivers.Tuned ? $"Waiting for ILS {runway} localizer signal." : $"Tuning ILS {runway}.")
-            : !canIntercept && landing == null ? $"Following the planned arrival for ILS {runway}."
+            : !canIntercept ? $"Following the FMGS arrival for ILS {runway}."
             : aboveBeam && !flight.ApproachCommanded ? $"Above the ILS {runway} path. Monitoring descent."
             : flight.ApproachCommanded ? $"Intercepting ILS {runway}."
             : $"Preparing to intercept ILS {runway}.";
     }
 
-    private bool GuidePlannedFinal(FullFlightAirborne flight, A320FlightSensors data,
+    private bool GuideArrivalVector(FullFlightAirborne flight, A320FlightSensors data,
         A320TabletLoading.ArrivalIls? ils, A320ArrivalProfile.Final? geometry, double courseError,
-        bool conflict, DateTime now)
+        bool matchingApproach, DateTime now)
     {
         var vector = Volatile.Read(ref flight.ArrivalVector);
-        int? heading = vector?.Heading;
         flight.ArrivalVectorTakesPriority = false;
         if (!ReferenceEquals(flight.TrackedArrivalVector, vector))
         {
             flight.TrackedArrivalVector = vector;
-            flight.ArrivalVectorReceived = now;
-            flight.VectorDivergingSince = default;
             flight.ArrivalVectorClearedToJoin = false;
             if (vector != null)
             {
-                flight.InterceptAltitude = 0;
                 flight.HeadingRequested = now;
                 flight.NextHeadingReport = default;
                 flight.NextApproachDisarm = default;
@@ -237,7 +234,6 @@ internal sealed partial class CopilotService
         {
             var vectorSelected = !data.ManagedHeading && Math.Abs(TaxiPosition.Turn(data.SelectedHeading, demand)) <= 2;
             var vectorSettled = vectorSelected && Math.Abs(TaxiPosition.Turn(data.MagneticHeading, demand)) <= 6;
-            var matchingApproach = !conflict && Volatile.Read(ref flight.ApproachClearance)?.Runway == flight.Plan.DestinationRunway;
             var followingIls = flight.ArrivalVectorClearedToJoin
                 && (data.ApproachArmed || data.LocalizerCaptured != 0 || data.GlideSlopeCaptured != 0);
             if (matchingApproach && (followingIls || ils != null && geometry is { Inbound: true } tracked
@@ -247,68 +243,16 @@ internal sealed partial class CopilotService
                         && tracked.AcceptVector(demand, ils.Course, A320ArrivalProfile.CaptureDistance(threshold, intercept) + 4))))
             {
                 flight.ArrivalVectorClearedToJoin = true;
-                flight.UsingFinalHeading = false;
                 flight.ArrivalHeading = followingIls ? null : demand;
                 return true;
             }
             flight.ArrivalVectorClearedToJoin = false;
-            if (geometry is { Distance: <= 45 } finalPosition)
-            {
-                if (flight.VectorDivergingSince == default || finalPosition.Distance < flight.VectorStartDistance)
-                {
-                    flight.VectorDivergingSince = now;
-                    flight.VectorStartDistance = finalPosition.Distance;
-                }
-                if (vectorSettled && matchingApproach
-                    && now - flight.ArrivalVectorReceived >= TimeSpan.FromMinutes(2)
-                    && now - flight.VectorDivergingSince >= TimeSpan.FromSeconds(45)
-                    && finalPosition.Distance > flight.VectorStartDistance + 2
-                    && ReferenceEquals(Interlocked.CompareExchange(ref flight.ArrivalVector, null, vector), vector))
-                {
-                    heading = null;
-                    AppendDashboardLog("Full Flight discarding a sustained divergent vector after approach clearance and resuming the FMGS arrival.");
-                }
-            }
-            if (heading.HasValue)
-            {
-                flight.ArrivalVectorTakesPriority = true;
-                flight.UsingFinalHeading = false;
-                flight.ArrivalHeading = demand;
-                return false;
-            }
+            flight.ArrivalVectorTakesPriority = true;
+            flight.ArrivalHeading = demand;
+            return false;
         }
-        var planned = false;
-        if (geometry is { } final && ils?.ThresholdFeet is int elevation && ils.InterceptFeet is int fix
-            && fix - elevation is >= 1200 and <= 6000)
-        {
-            var capture = A320ArrivalProfile.CaptureDistance(elevation, fix);
-            var levelBy = capture + 4;
-            if (final.CanGuide(courseError, flight.UsingFinalHeading))
-            {
-                planned = true;
-                if (final.Missed(data.Altitude, fix, capture, data.LocalizerCaptured != 0, data.GlideSlopeCaptured != 0)
-                    && !flight.LandingGuidanceVerified)
-                {
-                    BeginFullFlightGoAround(flight, $"Missed ILS {flight.Plan.DestinationRunway} intercept at {final.Along:F1} NM, {data.Altitude:F0} ft, lateral error {final.Cross:F1} NM.", now);
-                    return false;
-                }
-                var desired = final.InterceptHeading(ils.Course, levelBy,
-                    TaxiPosition.Turn(ils.Course, data.MagneticHeading), data.GroundSpeed);
-                if (!data.ManagedHeading && (!heading.HasValue || conflict)
-                    && (flight.UsingFinalHeading || final.Along <= capture || Math.Abs(final.Cross) > 0.35 || courseError > 10))
-                    heading = desired;
-            }
-        }
-        if (data.ApproachArmed || data.LocalizerCaptured != 0 || data.GlideSlopeCaptured != 0
-            || planned && data.ManagedHeading && (vector == null || conflict)) heading = null;
-        flight.UsingFinalHeading = planned && heading.HasValue;
-        if (heading.HasValue && !flight.ArrivalHeading.HasValue)
-        {
-            flight.HeadingRequested = now;
-            flight.NextHeadingReport = default;
-        }
-        flight.ArrivalHeading = heading;
-        return planned;
+        flight.ArrivalHeading = null;
+        return false;
     }
 
     private void TrackArrivalHeading(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
@@ -393,22 +337,67 @@ internal sealed partial class CopilotService
         flight.ArrivalIlsTune = tablet.TuneArrivalIlsAsync(ils, flight.Cancellation.Token);
     }
 
-    private void SetFullFlightArrivalSpeed(FullFlightAirborne flight, A320FlightSensors data, int target, DateTime now)
+    private void UpdateFullFlightSpeed(FullFlightAirborne flight, AircraftState state, A320FlightSensors data,
+        double? approachDistance, DateTime now)
     {
         var ceiling = Volatile.Read(ref flight.AtcSpeedLimit);
-        if (ceiling > 0)
-            target = Math.Min(target, ceiling);
-        if (flight.LastArrivalSpeedTarget != target)
+        var target = FullFlightSpeedTarget(state, data, approachDistance, ceiling, flight.LastArrivalSpeedTarget > 0,
+            Volatile.Read(ref flight.ArrivalVector) != null);
+        if (target == flight.LastArrivalSpeedTarget) return;
+        flight.LastArrivalSpeedTarget = target;
+        flight.LastApproachSpeed = now;
+        flight.SpeedTargetVerified = false;
+        if (target == 0)
         {
-            if (data.SpeedDot == 1) SendInputEventPulse(3885804188536157629UL);
-            AppLog.Write($"Full Flight selected speed target {target} kt, ATC ceiling {ceiling} kt, IAS {data.Ias:F0} kt.");
-            flight.LastArrivalSpeedTarget = target;
-            flight.LastApproachSpeed = now;
-            SendFullFlightIndexedTarget(CopilotEvent.FullFlightSetSpeed, (uint)target, 0);
+            SendA320FlightCommand("1 (>L:INI_FCU_MANAGED_SPEED_BUTTON)");
             return;
         }
-        if (Math.Abs(data.SelectedSpeed - target) <= 2 || now - flight.LastApproachSpeed < TimeSpan.FromMilliseconds(250)) return;
+        if (data.SpeedDot == 1) SendA320FlightCommand("1 (>L:INI_FCU_SELECTED_SPEED_BUTTON)");
+        AppLog.Write($"Full Flight selected speed target {target} kt, ATC ceiling {ceiling} kt, IAS {data.Ias:F0} kt.");
+        SendFullFlightIndexedTarget(CopilotEvent.FullFlightSetSpeed, (uint)target, 0);
+    }
+
+    internal static int FullFlightSpeedTarget(AircraftState state, A320FlightSensors data,
+        double? approachDistance, int ceiling, bool speedSelected, bool vectorActive)
+    {
+        if (approachDistance is >= 0 and <= 30 && data.Agl <= 12000)
+        {
+            if (state.FlapsAtDetent(4)) return data.PerfApproachVapp ?? 0;
+            if (vectorActive)
+            {
+                var profile = VectorApproachSpeedTarget(state, approachDistance.Value);
+                return ceiling > 0 ? Math.Min(profile, ceiling) : profile;
+            }
+            // Leave published speed constraints to managed speed. Use selected speed only for an active ATC ceiling.
+            if (ceiling <= 0) return 0;
+            var managedTarget = data.NativeManagedSpeed is >= 100 and <= 350 ? data.NativeManagedSpeed
+                : speedSelected ? double.NaN : data.SelectedSpeed;
+            return managedTarget <= ceiling || !speedSelected && data.Ias <= ceiling && double.IsNaN(managedTarget)
+                ? 0 : ceiling;
+        }
+        if (ceiling <= 0 || data.Agl < 1000 || !data.FlapsClean
+            || !speedSelected && data.SelectedSpeed <= ceiling && data.Ias <= ceiling) return 0;
+        return data.SelectedSpeed is >= 120 and <= 350 ? Math.Min(ceiling, (int)Math.Round(data.SelectedSpeed)) : ceiling;
+    }
+
+    private void TrackFullFlightSpeed(FullFlightAirborne flight, A320FlightSensors data, DateTime now)
+    {
+        var target = flight.LastArrivalSpeedTarget;
+        if (!data.Ap1Engaged || target <= 0) return;
+        if (data.SpeedDot == 0 && Math.Abs(data.SelectedSpeed - target) <= 2)
+        {
+            if (!flight.SpeedTargetVerified)
+                AppLog.Write($"Full Flight verified FCU speed {data.SelectedSpeed:F0} kt, target {target} kt, IAS {data.Ias:F0} kt.");
+            flight.SpeedTargetVerified = true;
+            return;
+        }
+        if (now - flight.LastApproachSpeed < TimeSpan.FromMilliseconds(data.SpeedDot == 1 ? 1000 : 250)) return;
         flight.LastApproachSpeed = now;
+        if (data.SpeedDot == 1)
+        {
+            SendA320FlightCommand("1 (>L:INI_FCU_SELECTED_SPEED_BUTTON)");
+            return;
+        }
         SendA320FlightCommand(data.SelectedSpeed > target ? "1 (>L:INI_AIRSPEED_DIAL_DN_COMMAND)"
             : "1 (>L:INI_AIRSPEED_DIAL_UP_COMMAND)");
     }
@@ -451,22 +440,30 @@ internal sealed partial class CopilotService
             : flight.GoAroundClimbVerified ? flight.Throttle.ClimbCommands() : flight.Throttle.TakeoffCommands());
     }
 
-    private void LoadFullFlightArrivalIls(FullFlightAirborne flight, string runway, DateTime now)
+    private void LoadFullFlightArrivalIls(FullFlightAirborne flight, DateTime now)
     {
         if (flight.ArrivalIlsLookup is { IsCompleted: true } lookup)
         {
             flight.ArrivalIlsLookup = null;
             if (lookup.Status == TaskStatus.RanToCompletion)
             {
+                if (flight.ArrivalIls != lookup.Result)
+                {
+                    flight.ArrivalRadioVerified = false;
+                    flight.NextRadioFallback = default;
+                    AppendDashboardLog($"Full Flight verified active FMGS STAR {lookup.Result.Star}, ILS {lookup.Result.Runway}{lookup.Result.Suffix}.");
+                }
                 flight.ArrivalIls = lookup.Result;
+                flight.NextIlsLookup = now.AddSeconds(20);
                 return;
             }
+            flight.ArrivalIls = null;
             if (lookup.Exception is { } error) AppLog.Write($"Full Flight arrival navdata: {error.GetBaseException().Message}");
             flight.NextIlsLookup = now.AddSeconds(10);
         }
         if (flight.ArrivalIlsLookup == null && now >= flight.NextIlsLookup
             && A320TabletLoading.FromPlan(flight.Plan, verifiedSayIntentionsIfr: HasVerifiedSayIntentionsIfr(flight)) is { } tablet)
-            flight.ArrivalIlsLookup = tablet.ReadArrivalIlsAsync(flight.Plan.DestinationIcao, runway, flight.Cancellation.Token);
+            flight.ArrivalIlsLookup = tablet.ReadArrivalIlsAsync(flight.Plan.DestinationIcao, flight.Cancellation.Token);
     }
 
     internal static (bool Tuned, bool Localizer, bool GlideSlope) ReadIlsReceivers(
@@ -489,10 +486,8 @@ internal sealed partial class CopilotService
 
     internal static bool TunedToIls(double frequencyMhz, int ilsFrequencyHz) => Math.Abs(frequencyMhz * 1000000 - ilsFrequencyHz) < 1000;
 
-    internal static int ArrivalSpeedTarget(AircraftState state, double landingWeightKg, double distance)
+    internal static int VectorApproachSpeedTarget(AircraftState state, double distance)
     {
-        if (state.FlapsAtDetent(4)) return landingWeightKg is >= 42000 and <= 85000
-            ? (int)Math.Round(TaxiPosition.Clamp(138 * Math.Sqrt(landingWeightKg / 65000), 128, 156)) : 145;
         if (state.FlapsAtDetent(3)) return state.EffectiveApproachFlapsFullSpeedKnots - 8;
         if (state.FlapsAtDetent(2)) return state.GearHandleDown ? state.EffectiveApproachFlaps3SpeedKnots - 8
             : Math.Min(state.EffectiveApproachFlaps3SpeedKnots, state.ApproachGearSpeedKnots) - 5;

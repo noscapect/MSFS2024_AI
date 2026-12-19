@@ -197,9 +197,48 @@ public sealed class A320AirborneTests
     public void CleanArrivalSpeedTargetProvidesTimeToReachFlapExtensionSpeed()
     {
         var state = new Msfs2024Ai.Copilot.AircraftState { Title = "A320neo V2", FlapsHandleIndex = 0 };
-        Assert.AreEqual(220, Msfs2024Ai.Copilot.CopilotService.ArrivalSpeedTarget(state, 62000, 25));
+        Assert.AreEqual(220, CopilotService.VectorApproachSpeedTarget(state, 25));
         Assert.AreEqual(state.EffectiveApproachFlaps1SpeedKnots - 10,
-            Msfs2024Ai.Copilot.CopilotService.ArrivalSpeedTarget(state, 62000, 20));
+            CopilotService.VectorApproachSpeedTarget(state, 20));
+    }
+
+    [TestMethod]
+    public void ApproachSpeedUsesTheProfileWithinTheAtcCeiling()
+    {
+        var state = new Msfs2024Ai.Copilot.AircraftState { Title = "A320neo V2", FlapsHandleIndex = 0 };
+        var data = new A320FlightSensors { Agl = 1925, Ias = 258, SelectedSpeed = 257, NativeManagedSpeed = 200 };
+        Assert.AreEqual(250, CopilotService.FullFlightSpeedTarget(state, data, null, 250, false, false));
+        Assert.AreEqual(220, CopilotService.FullFlightSpeedTarget(state, data, 6, 250, true, true));
+        Assert.AreEqual(210, CopilotService.FullFlightSpeedTarget(state, data, 6, 210, true, true));
+        Assert.AreEqual(220, CopilotService.FullFlightSpeedTarget(state, data, 6, 0, true, true));
+        Assert.AreEqual(0, CopilotService.FullFlightSpeedTarget(state, data, 18, 250, false, false));
+        Assert.AreEqual(190, CopilotService.FullFlightSpeedTarget(state, data, 18, 190, false, false));
+
+        state.FlapsHandleIndex = 4;
+        data.NativeVapp = 143;
+        Assert.AreEqual(143, CopilotService.FullFlightSpeedTarget(state, data, 6, 250, true, false));
+        Assert.AreEqual(143, CopilotService.FullFlightSpeedTarget(state, data, 6, 130, true, true));
+        data.NativeVapp = 0;
+        Assert.AreEqual(0, CopilotService.FullFlightSpeedTarget(state, data, 6, 250, true, false));
+    }
+
+    [TestMethod]
+    public void ManagedIlsWaitsForAFixOnTheLoadedFinalApproach()
+    {
+        var ils = new A320TabletLoading.ArrivalIls(110100000, 181, 7, 2000,
+            FinalFixes: "AM621,RW18R", TransitionFixes: "ABC12");
+        Assert.IsTrue(ils.IsFinalFix(" am621 "));
+        Assert.IsFalse(ils.IsFinalFix("SPL"));
+        Assert.IsFalse(ils.IsFinalFix(null));
+        Assert.IsTrue(ils.IsApproachFix("ABC12"));
+        Assert.IsFalse(ils.IsFinalFix("ABC12"));
+        Assert.AreEqual(2000, A320AirborneFlows.ApproachAltitude(7000, ils.InterceptFeet, true));
+        Assert.AreEqual(7000, A320AirborneFlows.ApproachAltitude(7000, ils.InterceptFeet, false));
+        Assert.AreEqual(7000, A320AirborneFlows.ApproachAltitude(7000, null, true));
+        Assert.AreEqual(1800, A320AirborneFlows.ApproachAltitude(1800, ils.InterceptFeet, true));
+        var speedOnly = A320TabletLoading.ReadArrivalClearance(
+            "Maintain speed 160 until established, cleared ILS runway 18R approach.", arrivalStarted: true);
+        Assert.IsFalse(speedOnly!.AltitudeRestricted);
     }
 
     [DataTestMethod]
@@ -255,10 +294,11 @@ public sealed class A320AirborneTests
     [TestMethod]
     public void OpenDescentFollowsAnExplicitAltitudeOnVectorsBeforeGlideSlopeCapture()
     {
-        Assert.IsTrue(A320AirborneFlows.UseOpenDescent(false, false, true, true, false, true));
-        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(true, false, true, true, false, false));
-        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(false, true, true, true, false, false));
-        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(false, false, false, true, false, false));
+        Assert.IsTrue(A320AirborneFlows.UseOpenDescent(false, false, true, true));
+        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(true, false, true, true));
+        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(false, true, true, true));
+        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(false, false, false, true));
+        Assert.IsFalse(A320AirborneFlows.UseOpenDescent(false, false, true, false));
     }
 
     [TestMethod]

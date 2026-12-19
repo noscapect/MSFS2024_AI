@@ -205,11 +205,10 @@ internal sealed partial class CopilotService
             var clearance = new A320TabletLoading.AltitudeClearance(altitude.Value, Descent: descent.HasValue);
             if (flight.ClearedAltitude != clearance)
             {
-                flight.ClearedAltitude = clearance;
                 AppendDashboardLog($"Full Flight recorded SayIntentions {(clearance.Descent ? "descent" : "altitude")} clearance to {clearance.Feet:N0} ft.");
             }
+            Volatile.Write(ref flight.ClearedAltitude, clearance);
         }
-        if (A320TabletLoading.ClearsSchipholVor(text)) flight.SchipholVorCleared = true;
         var arrival = A320TabletLoading.ReadArrivalClearance(text, flight.DescentStarted || descent.HasValue);
         if (arrival != null) ApplyArrivalClearance(flight, arrival);
         if ((flight.DescentStarted || descent.HasValue || arrival != null)

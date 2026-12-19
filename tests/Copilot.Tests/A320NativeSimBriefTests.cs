@@ -47,18 +47,14 @@ public sealed class A320NativeSimBriefTests
         Assert.AreEqual(expected, A320TabletLoading.ReadArrivalQnh(message) ?? 0);
 
     [TestMethod]
-    [DataRow("KLM 1701, proceed direct SPL.", true)]
-    [DataRow("KLM 1701, cleared via SPL.", true)]
-    [DataRow("KLM 1701, fly direct to the Schiphol VOR.", true)]
+    [DataRow("KLM 1701, resume own navigation.", true)]
+    [DataRow("KLM 1701, resume published approach, cleared ILS runway 18R approach.", true)]
+    [DataRow("KLM 1701, turn right heading 140, cleared ILS runway 18R approach.", false)]
     [DataRow("KLM 1701, cleared ILS runway 06 approach.", false)]
-    [DataRow("KLM 1701, cleared ILS runway 06 approach via SPL.", true)]
-    [DataRow("KLM 1701, expect direct to SPL.", false)]
-    [DataRow("KLM 1701, do not proceed direct SPL.", false)]
-    [DataRow("KLM 1701, unable direct to SPL.", false)]
-    [DataRow("KLM 1701, proceed direct SPL after RIVER.", false)]
-    [DataRow("KLM 1701, proceed direct SPLIT.", false)]
-    public void SchipholVorRequiresAnExplicitAtcInstruction(string message, bool expected) =>
-        Assert.AreEqual(expected, A320TabletLoading.ClearsSchipholVor(message));
+    [DataRow("KLM 1701, expect to resume own navigation.", false)]
+    [DataRow("KLM 1701, do not resume own navigation.", false)]
+    public void AnExplicitReleaseAllowsManagedNavigationAgain(string message, bool expected) =>
+        Assert.AreEqual(expected, A320TabletLoading.ReadArrivalClearance(message, arrivalStarted: true)?.ResumeNavigation == true);
 
     [TestMethod]
     [DataRow("2 - [ Tune Brussels Clearance on 121.955 ]", "Tune Brussels Clearance on 121.955")]

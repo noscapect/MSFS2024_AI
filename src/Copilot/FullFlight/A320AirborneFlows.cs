@@ -43,8 +43,11 @@ internal static class A320AirborneFlows
         && (data.ApproachArmed || data.IlsCaptured);
 
     internal static bool UseOpenDescent(bool managedHeading, bool glideSlopeCaptured, bool descentClearance,
-        bool radarVector, bool plannedIntercept, bool approachRestricted) =>
-        !managedHeading && !glideSlopeCaptured && (descentClearance && radarVector || plannedIntercept && !approachRestricted);
+        bool radarVector) => !managedHeading && !glideSlopeCaptured && descentClearance && radarVector;
+
+    internal static int ApproachAltitude(int clearedFeet, int? finalFixFeet, bool clearedToFollowPublished) =>
+        clearedToFollowPublished && finalFixFeet is int fix
+            ? Math.Min(clearedFeet, (int)Math.Ceiling(fix / 100.0) * 100) : clearedFeet;
 
     internal static bool CanTrackArrivalHeading(A320FlightSensors data, bool landingVerified, bool vectorHasPriority) =>
         data.Ap1Engaged && data.OnGround == 0 && !landingVerified && (vectorHasPriority

@@ -122,7 +122,7 @@ internal sealed partial class CopilotService
             if (ground.Exit == null && ground.Facilities.Received && now >= ground.NextExitSearch)
             {
                 ground.NextExitSearch = now.AddSeconds(1);
-                ground.Exit = ground.Facilities.PlanArrivalExit(data, flight.Plan.DestinationRunway);
+                ground.Exit = ground.Facilities.PlanArrivalExit(data, flight.ArrivalRunway);
                 if (ground.Exit is { } exit)
                 {
                     ground.Driver = new A320TaxiController(exit.Route, stopAtEndpoint: true);
@@ -168,7 +168,7 @@ internal sealed partial class CopilotService
                 }
                 ground.RunwayVacated = true;
                 ground.Driver = null;
-                AppendDashboardLog($"Full Flight verified runway {flight.Plan.DestinationRunway} vacated at {exit.Taxiway}.");
+                AppendDashboardLog($"Full Flight verified runway {flight.ArrivalRunway} vacated at {exit.Taxiway}.");
             }
             return;
         }

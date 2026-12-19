@@ -22,11 +22,9 @@ internal sealed partial class CopilotService
         public readonly A320IlsTracking IlsTracking = new();
         public int? ArrivalHeading;
         public DateTime NextHeadingDial, NextHeadingReport, HeadingRequested, NextHeadingPull;
-        public bool UsingFinalHeading, DragOwned, DragRetracting, ReportedConflict, ReachedCruise;
-        public DateTime NextDragCommand, VectorDivergingSince;
-        public double VectorStartDistance;
-        public string AltitudeSource(int target) => target == InterceptAltitude ? "ILS intercept"
-            : target == Volatile.Read(ref ClearedAltitude)?.Feet ? "ATC-cleared" : "planned descent";
+        public bool DragOwned, DragRetracting, ReportedConflict, ReachedCruise;
+        public DateTime NextDragCommand;
+        public string ArrivalRunway => ArrivalIls?.Runway ?? Plan.DestinationRunway;
         public readonly A320TaxiThrottle Throttle = throttle;
         public readonly A320TaxiFacilities Facilities = facilities;
         public readonly CancellationTokenSource Cancellation = new();
@@ -63,10 +61,9 @@ internal sealed partial class CopilotService
         public double LastRollHeading, LastCrossTrack, RollYawRate, RollLateralSpeed;
         public DateTime LastRollSample;
         public DateTime? LineupPowerSince, ApLostSince, CruiseStableSince;
-        public A320TabletLoading.AltitudeClearance? ClearedAltitude;
+        public A320TabletLoading.AltitudeClearance? ClearedAltitude, AltitudeAtApproachClearance;
         public int AppliedAltitude, PendingAltitude, AtcSpeedLimit;
-        public bool AtcSpeedSelected;
-        public int InterceptAltitude;
+        public bool SpeedTargetVerified;
         public DateTime NextDescentCheck;
         public bool DescentStarted;
         public bool ArrivalBaroTransitionReached;
@@ -88,13 +85,11 @@ internal sealed partial class CopilotService
         public bool ApproachArmedVerified, SecondAutopilotVerified;
         public int VerifiedDescentTarget;
         public A320TabletLoading.ArrivalClearance? TrackedArrivalVector;
-        public DateTime ArrivalVectorReceived, NextApproachDisarm;
-        public bool ArrivalVectorTakesPriority, ArrivalVectorClearedToJoin;
+        public DateTime NextApproachDisarm;
+        public bool ArrivalVectorTakesPriority, ArrivalVectorClearedToJoin, ResumeManagedDescent;
         public readonly FullFlightGroundArrival GroundArrival = new();
         public double GoAroundStartAltitude;
         public bool GoAroundClimbVerified;
-        public bool SchipholVorCleared, GuardingSchipholVor;
-        public DateTime LastSchipholVorHeadingPull;
         public DateTime AltitudeSetBy, ApRequested, NavLostSince, CruiseDeviationSince, NextAltitudeRetry;
     }
 
@@ -514,7 +509,7 @@ internal sealed partial class CopilotService
             await tablet.MonitorAirborneAtcAsync(clearance,
                 altitude => Volatile.Write(ref flight.ClearedAltitude, altitude),
                 instruction => Volatile.Write(ref flight.AtcError, $"ATC issued an instruction outside Full Flight's managed departure: {instruction}"),
-                token, flight.Plan.DestinationIcao == "EHAM" ? () => Volatile.Write(ref flight.SchipholVorCleared, true) : null,
+                token,
                 qnh => Volatile.Write(ref flight.ArrivalAtcQnh, qnh), arrival => ApplyArrivalClearance(flight, arrival),
                 speedLimit: speed => Volatile.Write(ref flight.AtcSpeedLimit, speed));
         }
@@ -574,7 +569,7 @@ internal sealed partial class CopilotService
             var rawLoc = data.LocalizerCaptured;
             var rawGs = data.GlideSlopeCaptured;
             if (flight.IlsTracking.Update(ref data, ils, now))
-                AppLog.Write($"Full Flight ILS {flight.Plan.DestinationRunway}: native AP1/AP2 {data.Ap1Light}/{data.Ap2Light}, generic LOC/GS {rawLoc}/{rawGs}, NAV3 CDI/GSI {data.Nav3Cdi:F2}/{data.Nav3Gsi:F2}, NAV4 {data.Nav4Cdi:F2}/{data.Nav4Gsi:F2}, tracking LOC/GS {data.LocalizerCaptured}/{data.GlideSlopeCaptured}.");
+                AppLog.Write($"Full Flight ILS {flight.ArrivalRunway}: native AP1/AP2 {data.Ap1Light}/{data.Ap2Light}, generic LOC/GS {rawLoc}/{rawGs}, NAV3 CDI/GSI {data.Nav3Cdi:F2}/{data.Nav3Gsi:F2}, NAV4 {data.Nav4Cdi:F2}/{data.Nav4Gsi:F2}, tracking LOC/GS {data.LocalizerCaptured}/{data.GlideSlopeCaptured}.");
         }
         flight.Sensors = data;
         if (now - flight.LastControl < TimeSpan.FromMilliseconds(50)) return;
@@ -611,8 +606,11 @@ internal sealed partial class CopilotService
             else
             {
                 MonitorManagedAutopilot(flight, data, now);
-                if (_fullFlightAirborne == flight && flight.DescentStarted)
-                    TrackArrivalHeading(flight, data, now);
+                if (_fullFlightAirborne == flight)
+                {
+                    TrackFullFlightSpeed(flight, data, now);
+                    if (flight.DescentStarted) TrackArrivalHeading(flight, data, now);
+                }
             }
         }
         catch (COMException ex)

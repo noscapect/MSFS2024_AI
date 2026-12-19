@@ -289,28 +289,21 @@ clearances use current Communications options and the aircraft's replies.
 [iniBuilds WASM paths](https://forum.inibuilds.com/topic/24256-how-to-clear-the-wasm-folder/)
 [MSFS Coherent debugger](https://docs.flightsimulator.com/msfs2024/html/6_Programming_APIs/JavaScript/Coherent_GT_Debugger.htm)
 
-For an ILS arrival the controller reads runway elevation, final approach fix
-altitude, frequency and front course from simulator facilities. It rounds
-frequency to the channel and checks NAV1 through NAV4. Frequency and signal
-must match on the same receiver, allowing independent VOR autotuning.
-Full Flight compares ATC targets with SimBrief descent fixes and a distance
-profile based on groundspeed and destination elevation. On downwind it
-estimates remaining distance via the final intercept. The FCU altitude is
-a managed descent limit. The aircraft FMGS flies the loaded constraints.
-Level segments do not trigger open descent. Full Flight reserves open
-descent for a selected-heading ILS intercept. This does not independently
-validate the loaded procedure against charts or local minima. If the imported
-navlog lacks descent coordinates, it can read the aircraft XML for the same
-A20N release, origin and destination. Lower ATC targets remain useful during
-descent. Explicit approach altitude restrictions override the profile.
-On inbound final, runway coordinates and true course let Copilot reject
-diverging headings and aim for the localizer before the estimated three-degree
-glideslope intercept. The published fix altitude takes priority over late
-unrestricted altitude changes once selected. Without a fix altitude, the
-profile cannot select that final intercept. It uses the
-normal A320 landing checklist for lights, flaps, gear, spoilers and
-autobrake. Autoland requires localizer and glideslope capture, both
-autopilots, landing configuration and Tower clearance. Full Flight verifies
+For an ILS arrival, Full Flight reads the active avionics route and matches
+the selected runway and approach suffix to simulator facilities. It uses the
+matching procedure's final fixes, elevation, frequency and front course.
+Frequency and signal must match on the same receiver across NAV1 through NAV4.
+Managed NAV, descent and speed follow the constraints loaded in the FMGS.
+The FCU uses the current ATC altitude as the descent limit. Once established
+on the active approach with unrestricted approach clearance, it allows managed
+descent to the published final fix altitude. An assigned vector
+controls heading until the ILS intercept or an explicit clearance to resume
+navigation. With managed NAV and approach clearance, Full Flight waits until
+the active waypoint is on the loaded ILS final before arming APPR. The normal
+A320 landing checklist handles lights, flaps, gear, spoilers and autobrake.
+Full Flight reads VAPP from the aircraft's PERF APPR computation and uses it
+for the final speed target. Autoland requires localizer and glideslope capture,
+both autopilots, landing configuration, speed near VAPP and Tower clearance. Full Flight verifies
 touchdown for Flow 10. The arrival ground controller uses SimConnect taxi
 paths and holding markings to choose an exit ahead during rollout. It
 confirms clearance from the runway before requesting a taxi route from

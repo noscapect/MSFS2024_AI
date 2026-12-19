@@ -41,22 +41,43 @@ internal sealed partial class CopilotService
     }
 
     private async Task<T> RequestFullFlightSayIntentionsClearanceAsync<T>(ImportedFlightPlan plan,
-        string request, Func<string, T?> parse, CancellationToken token) where T : class
+        string request, Func<string, T?> parse, CancellationToken token,
+        Func<string, T>? fromLiveTakeoffRunway = null) where T : class
     {
         _fullFlightSayIntentionsRequestInProgress = true;
-        try { return await ReadFullFlightSayIntentionsClearanceAsync(plan, request, parse, token); }
+        try { return await ReadFullFlightSayIntentionsClearanceAsync(plan, request, parse, token, fromLiveTakeoffRunway); }
         finally { _fullFlightSayIntentionsRequestInProgress = false; }
     }
 
     private async Task<T> ReadFullFlightSayIntentionsClearanceAsync<T>(ImportedFlightPlan plan,
-        string request, Func<string, T?> parse, CancellationToken token) where T : class
+        string request, Func<string, T?> parse, CancellationToken token, Func<string, T>? fromLiveTakeoffRunway) where T : class
     {
         var flight = _sayIntentionsRuntime.Flight
             ?? throw new InvalidOperationException("SayIntentions has no active flight.");
         if (!string.Equals(flight.OriginIcao, plan.OriginIcao, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(flight.DestinationIcao, plan.DestinationIcao, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The SayIntentions flight airports differ from the active SimBrief plan.");
-        if (typeof(T) == typeof(A320TabletLoading.TakeoffAuthority))
+        var hasLiveTakeoffState = flight.TakeoffClearanceRunway != null;
+        async Task<T?> CheckLiveTakeoffAsync()
+        {
+            if (fromLiveTakeoffRunway == null) return null;
+            var live = (await _sayIntentionsClient.DiscoverAsync(token)).Context;
+            token.ThrowIfCancellationRequested();
+            if (live == null) return null;
+            if (live.SessionKey != flight.SessionKey)
+                throw new InvalidOperationException("The active SayIntentions flight changed during takeoff clearance verification.");
+            hasLiveTakeoffState |= live.TakeoffClearanceRunway != null;
+            if (string.IsNullOrEmpty(live.FlightId) || !string.Equals(live.CurrentAirport, plan.OriginIcao, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(live.OriginIcao, plan.OriginIcao, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(live.DestinationIcao, plan.DestinationIcao, StringComparison.OrdinalIgnoreCase)
+                || live.TakeoffClearanceRunway is not { Length: > 0 } runway) return null;
+            var verified = fromLiveTakeoffRunway(runway);
+            AppendDashboardLog($"Full Flight confirmed current SayIntentions Tower clearance for runway {runway} from live flight data.");
+            return verified;
+        }
+
+        if (await CheckLiveTakeoffAsync() is { } liveClearance) return liveClearance;
+        if (fromLiveTakeoffRunway != null && !hasLiveTakeoffState)
         {
             var history = await _sayIntentionsClient.GetCommunicationsAsync(flight, token);
             token.ThrowIfCancellationRequested();
@@ -97,8 +118,14 @@ internal sealed partial class CopilotService
             token.ThrowIfCancellationRequested();
             if (_sayIntentionsRuntime.Flight?.SessionKey != flight.SessionKey)
                 throw new InvalidOperationException("The active SayIntentions flight changed during the clearance request.");
+            if (await CheckLiveTakeoffAsync() is { } current) return current;
+            if (fromLiveTakeoffRunway != null && hasLiveTakeoffState)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), token);
+                continue;
+            }
             var history = await _sayIntentionsClient.GetCommunicationsAsync(flight, token);
-            if (typeof(T) == typeof(A320TabletLoading.TakeoffAuthority))
+            if (fromLiveTakeoffRunway != null)
             {
                 var now = DateTimeOffset.UtcNow;
                 if (CurrentSayIntentionsTakeoffClearance(history, now, now - started + TimeSpan.FromSeconds(1)) is { } latest

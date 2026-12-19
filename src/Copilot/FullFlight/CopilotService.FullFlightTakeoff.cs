@@ -478,15 +478,9 @@ internal sealed partial class CopilotService
             var clearance = flight.SayIntentionsSession is { } session
                 ? await RequestFullFlightSayIntentionsClearanceAsync(flight.Plan,
                     "Report ready at the departure runway holding point and request takeoff clearance.",
-                    text =>
-                    {
-                        if (A320TabletLoading.ReadTakeoffRunway(text) is not { } runway) return null;
-                        if (runway != flight.Plan.OriginRunway)
-                            throw new InvalidOperationException($"SayIntentions cleared runway {runway}, but the FMGS is prepared for {flight.Plan.OriginRunway}.");
-                        var initialAltitude = A320TabletLoading.ReadClimbAltitude(text) ?? _sayIntentionsInitialAltitude
-                            ?? throw new InvalidOperationException("SayIntentions takeoff clearance received without a verified initial climb altitude.");
-                        return new A320TabletLoading.TakeoffAuthority(session, runway, initialAltitude);
-                    }, token)
+                    text => A320TabletLoading.ReadTakeoffRunway(text) is { } runway
+                        ? BuildSayIntentionsTakeoffAuthority(flight, session, runway, A320TabletLoading.ReadClimbAltitude(text)) : null,
+                    token, runway => BuildSayIntentionsTakeoffAuthority(flight, session, runway))
                 : await tablet.RequestTakeoffAsync(flight.Plan.OriginRunway, token);
             if (_fullFlightAirborne != flight || flight.Stage != DepartureStage.Holding) return;
             if (Math.Abs(flight.Sensors.SelectedAltitude - clearance.InitialAltitude) > 50)
@@ -511,6 +505,16 @@ internal sealed partial class CopilotService
             AppLog.Write($"Full Flight departure ATC: {ex}");
             StopAirborneAutomation(flight, ex is InvalidOperationException ? ex.Message : "Could not verify takeoff clearance from the active ATC provider.");
         }
+    }
+
+    private A320TabletLoading.TakeoffAuthority BuildSayIntentionsTakeoffAuthority(
+        FullFlightAirborne flight, string session, string runway, int? towerAltitude = null)
+    {
+        if (!string.Equals(runway, flight.Plan.OriginRunway, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"SayIntentions cleared runway {runway}, but the FMGS is prepared for {flight.Plan.OriginRunway}.");
+        var altitude = towerAltitude ?? (_sayIntentionsIfrSession == session ? _sayIntentionsInitialAltitude : null)
+            ?? throw new InvalidOperationException("SayIntentions takeoff clearance received without a verified initial climb altitude.");
+        return new A320TabletLoading.TakeoffAuthority(session, runway, altitude);
     }
 
     private bool SetFullFlightAntiIce(FullFlightAirborne flight, DateTime now)

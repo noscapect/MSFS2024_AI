@@ -13,7 +13,8 @@ internal sealed class SayIntentionsFlightContext
         string originIcao,
         string destinationIcao,
         string assignedGate,
-        string currentAirport)
+        string currentAirport,
+        string? takeoffClearanceRunway)
     {
         ApiKey = apiKey;
         ApiHost = apiHost;
@@ -23,6 +24,7 @@ internal sealed class SayIntentionsFlightContext
         DestinationIcao = destinationIcao;
         AssignedGate = assignedGate;
         CurrentAirport = currentAirport;
+        TakeoffClearanceRunway = takeoffClearanceRunway;
     }
 
     internal string ApiKey { get; }
@@ -33,6 +35,8 @@ internal sealed class SayIntentionsFlightContext
     public string DestinationIcao { get; }
     public string AssignedGate { get; }
     public string CurrentAirport { get; }
+    // null means the client does not publish this field. Empty means it has no clearance.
+    public string? TakeoffClearanceRunway { get; }
 
     public string RouteLabel =>
         !string.IsNullOrWhiteSpace(OriginIcao) && !string.IsNullOrWhiteSpace(DestinationIcao)
@@ -70,7 +74,9 @@ internal sealed class SayIntentionsFlightContext
                 Text(currentFlight, "flight_origin"),
                 Text(currentFlight, "flight_destination"),
                 Text(currentFlight, "assigned_gate"),
-                Text(details, "current_airport"));
+                Text(details, "current_airport"),
+                details!.ContainsKey("cleared_for_takeoff")
+                    ? Text(details, "cleared_for_takeoff").Trim().ToUpperInvariant() : null);
             return true;
         }
         catch (ArgumentException)

@@ -7,6 +7,16 @@ namespace Copilot.Tests;
 public sealed class SayIntentionsAtcResponseClassifierTests
 {
     [TestMethod]
+    [DataRow("{\"api_key\":\"test\",\"flight_id\":\"123\"}", null)]
+    [DataRow("{\"api_key\":\"test\",\"flight_id\":\"123\",\"cleared_for_takeoff\":\"\"}", "")]
+    [DataRow("{\"api_key\":\"test\",\"flight_id\":\"123\",\"current_airport\":\"EBBR\",\"cleared_for_takeoff\":\" 25r \"}", "25R")]
+    public void LiveFlightDistinguishesActiveClearanceFromAnEmptyOrUnsupportedField(string details, string? runway)
+    {
+        Assert.IsTrue(SayIntentionsFlightContext.TryParse("{\"flight_details\":" + details + "}", out var context));
+        Assert.AreEqual(runway, context!.TakeoffClearanceRunway);
+    }
+
+    [TestMethod]
     public void TakeoffClearanceIssuedDuringTaxiCanBeReusedUntilSuperseded()
     {
         var now = new DateTimeOffset(2026, 12, 19, 14, 7, 37, TimeSpan.Zero);

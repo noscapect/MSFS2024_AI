@@ -40,8 +40,9 @@ internal sealed partial class CopilotService
         public TaxiPosition? VerifiedHold;
         public A320RunwayEntry? Entry;
         public int? IntersectionTakeoffMeters;
-        public Task<string>? IntersectionPerformance;
-        public bool TakeoffPerformanceVerified;
+        public Task<A320TabletLoading.TakeoffPerformance>? HoldingTakeoffPerformance;
+        public A320TabletLoading.TakeoffPerformance? TakeoffPerformance;
+        public bool TakeoffPerformanceVerified, TakeoffDetentVerified;
         public A320TaxiController? LineupController;
         public A320TabletLoading.TakeoffAuthority? Authority;
         public string? SayIntentionsSession;
@@ -171,7 +172,12 @@ internal sealed partial class CopilotService
             AppendDashboardLog(_fullFlight.Activity);
             return;
         }
-        var flight = new FullFlightAirborne(plan, throttle, verifiedFacilities ?? new A320TaxiFacilities()) { VerifiedHold = verifiedHold };
+        var flight = new FullFlightAirborne(plan, throttle, verifiedFacilities ?? new A320TaxiFacilities())
+        {
+            VerifiedHold = verifiedHold,
+            TakeoffPerformance = _fullFlightDeparturePerformance is { } departure && ReferenceEquals(departure.Plan, plan)
+                ? departure.Performance : null
+        };
         _fullFlightAirborne = flight;
         _fullFlight.AcceptPlan(plan);
         _fullFlight.Stop(flight.Status);
@@ -294,7 +300,7 @@ internal sealed partial class CopilotService
                 StopAirborneAutomation(flight, $"Takeoff preparation timed out at {_procedureRunner.CurrentStep?.Label ?? "holding-point verification"}.");
                 return;
             }
-            if (!flight.Facilities.Received || (!data.ValidPerformance && flight.IntersectionPerformance == null) || !state.FlapsAtDetent(1)
+            if (!flight.Facilities.Received || data.RunwayLength < 5900 || !state.FlapsAtDetent(1)
                 || !state.GroundSpoilersArmed || !state.GearHandleDown || !data.WarningsClear) return;
             if (flight.Entry == null)
             {
@@ -313,17 +319,19 @@ internal sealed partial class CopilotService
                 var lineup = entry.Route?.Legs.Last().End ?? flight.Facilities.Project(data.Latitude, data.Longitude);
                 var published = data.RunwayLength * 0.3048;
                 var remaining = entry.RemainingMeters(lineup, published);
-                if (remaining < Math.Max(A320RunwayEntry.MinimumTakeoffMeters, published - 280))
+                int? available = remaining < Math.Max(A320RunwayEntry.MinimumTakeoffMeters, published - 280)
+                    ? (int)(Math.Floor((remaining - 15) / 10) * 10) : null;
+                if (available < A320RunwayEntry.MinimumTakeoffMeters)
                 {
-                    var available = (int)(Math.Floor((remaining - 15) / 10) * 10);
-                    if (available < A320RunwayEntry.MinimumTakeoffMeters)
-                    {
-                        StopAirborneAutomation(flight, $"Only {remaining:F0} m of runway remains from this lineup.");
-                        return;
-                    }
+                    StopAirborneAutomation(flight, $"Only {remaining:F0} m of runway remains from this lineup.");
+                    return;
+                }
+                if (available.HasValue || flight.TakeoffPerformance is not { } current || !data.MatchesTakeoffPerformance(current))
+                {
                     if (!SetFullFlightAntiIce(flight, now)) return;
-                    flight.Status = $"Calculating takeoff performance for {available:N0} m of runway.";
-                    if (flight.IntersectionPerformance == null)
+                    flight.Status = available.HasValue ? $"Calculating takeoff performance for {available:N0} m of runway."
+                        : "Calculating and verifying takeoff performance at the holding point.";
+                    if (flight.HoldingTakeoffPerformance == null)
                     {
                         var tablet = A320TabletLoading.FromPlan(flight.Plan,
                             verifiedSayIntentionsIfr: state.SayIntentionsAtcActive && HasFullFlightIfr(state));
@@ -333,19 +341,25 @@ internal sealed partial class CopilotService
                             return;
                         }
                         flight.IntersectionTakeoffMeters = available;
-                        flight.IntersectionPerformance = tablet.ConfigureIntersectionTakeoffAsync(flight.Plan, available,
+                        flight.HoldingTakeoffPerformance = tablet.ConfigureHoldingTakeoffAsync(flight.Plan, available,
                             flight.Cancellation.Token);
                     }
-                    if (!flight.IntersectionPerformance.IsCompleted) return;
-                    if (flight.IntersectionPerformance.Status != TaskStatus.RanToCompletion)
+                    if (!flight.HoldingTakeoffPerformance.IsCompleted) return;
+                    if (flight.HoldingTakeoffPerformance.Status != TaskStatus.RanToCompletion)
                     {
-                        var reason = flight.IntersectionPerformance.Exception?.GetBaseException().Message;
-                        StopAirborneAutomation(flight, reason ?? "The shorter-runway takeoff calculation timed out.");
+                        var reason = flight.HoldingTakeoffPerformance.Exception?.GetBaseException().Message;
+                        StopAirborneAutomation(flight, reason ?? "The holding-point takeoff calculation timed out.");
                         return;
                     }
-                    if (!data.ValidPerformance) return;
-                    AppendDashboardLog($"Full Flight verified {flight.IntersectionPerformance.Result} using {flight.IntersectionTakeoffMeters:N0} m of runway.");
+                    flight.TakeoffPerformance = flight.HoldingTakeoffPerformance.Result;
                 }
+                if (flight.TakeoffPerformance is not { } performance || !data.MatchesTakeoffPerformance(performance)) return;
+                if (performance.UsesFlex && !flight.Throttle.CalibratedForFlex)
+                {
+                    StopAirborneAutomation(flight, "The tablet calculated FLEX, but both FLX/MCT detents could not be verified in the A320 throttle calibration.");
+                    return;
+                }
+                AppendDashboardLog($"Full Flight verified MCDU takeoff performance for runway {flight.Plan.OriginRunway}: {performance.Summary}.");
                 flight.TakeoffPerformanceVerified = true;
                 flight.V1 = data.V1;
                 flight.Vr = data.Vr;
@@ -393,7 +407,8 @@ internal sealed partial class CopilotService
                     flight.Status = "Verifying both engine anti-ice switches before lineup.";
                     return;
                 }
-                if (flight.Authority == null || !data.ValidPerformance
+                if (flight.Authority == null || flight.TakeoffPerformance is not { } performance
+                    || !data.MatchesTakeoffPerformance(performance)
                     || data.V1 != flight.V1 || data.Vr != flight.Vr || data.V2 != flight.V2)
                 {
                     StopAirborneAutomation(flight, "Takeoff clearance or configuration changed before runway entry.");
@@ -673,6 +688,11 @@ internal sealed partial class CopilotService
         if (flight.Stage == DepartureStage.Stabilizing)
         {
             SendTaxiGroundControls(0, 1);
+            if (flight.TakeoffPerformance is not { } performance || !data.MatchesTakeoffPerformance(performance))
+            {
+                StopAirborneAutomation(flight, "MCDU takeoff speeds or thrust setting changed after verification.");
+                return;
+            }
             if (data.GroundSpeed > 0.5 || !A320TakeoffTracking.Aligned(crossTrack, headingError))
             {
                 StopAirborneAutomation(flight, $"Runway position changed: {data.GroundSpeed:F2} kt, offset {crossTrack:F1} m, heading error {headingError:F1} degrees.");
@@ -705,7 +725,8 @@ internal sealed partial class CopilotService
             if (Math.Min(data.N1First, data.N1Second) >= 38 && Math.Abs(data.N1First - data.N1Second) <= 5)
             {
                 if (data.ParkingBrake != 0) SendFullFlightPushbackEvent(CopilotEvent.SetPushbackParkingBrake);
-                else SetDepartureStage(flight, DepartureStage.Roll, $"Taking off on runway {flight.Plan.OriginRunway}.", now);
+                else SetDepartureStage(flight, DepartureStage.Roll,
+                    $"Taking off on runway {flight.Plan.OriginRunway} using {performance.Thrust}.", now);
             }
             return;
         }
@@ -736,11 +757,16 @@ internal sealed partial class CopilotService
             StopAirborneAutomation(flight, $"Runway roll outside limits at {data.Ias:F0} kt, {distance:F0} m into the roll, offset {crossTrack:F1} m, heading error {headingError:F1}°, parking brake {(data.ParkingBrake != 0 ? "set" : "released")}.");
             return;
         }
-        // The calibrated TOGA axis commands the detent. The generic lever percentage is
-        // an engine-simulation value, so verify the resulting N1 and forward acceleration.
-        if (elapsed > 12 && !data.TakeoffThrustVerified(elapsed))
+        var thrust = flight.TakeoffPerformance!;
+        var detentVerified = data.TakeoffDetentVerified(thrust.UsesFlex);
+        if (detentVerified && !flight.TakeoffDetentVerified)
         {
-            StopAirborneAutomation(flight, $"Takeoff thrust or acceleration did not verify at {data.Ias:F0} kt IAS and {data.GroundSpeed:F0} kt groundspeed after {elapsed:F1} s (N1 {data.N1First:F1}/{data.N1Second:F1}%, lever readback {data.Throttle1:F1}/{data.Throttle2:F1}%).");
+            flight.TakeoffDetentVerified = true;
+            AppendDashboardLog($"Full Flight verified native takeoff detent {thrust.Thrust}.");
+        }
+        if (elapsed > 12 && (thrust.UsesFlex && !detentVerified || !data.TakeoffThrustVerified(elapsed, thrust.UsesFlex)))
+        {
+            StopAirborneAutomation(flight, $"Takeoff thrust {thrust.Thrust} or acceleration did not verify at {data.Ias:F0} kt IAS and {data.GroundSpeed:F0} kt groundspeed after {elapsed:F1} s (native detent {detentVerified}, N1 {data.N1First:F1}/{data.N1Second:F1}%).");
             return;
         }
         SendTaxiBrakes(0);
@@ -761,7 +787,7 @@ internal sealed partial class CopilotService
             if (elapsed > 4) StopAirborneAutomation(flight, "Toe brakes did not release for the takeoff roll.");
             return;
         }
-        SendFlightThrottle(flight.Throttle.TakeoffCommands());
+        SendFlightThrottle(thrust.UsesFlex ? flight.Throttle.FlexCommands() : flight.Throttle.TakeoffCommands());
         if (!flight.RotationStarted && data.Ias >= flight.Vr)
         {
             flight.RotationStarted = true;

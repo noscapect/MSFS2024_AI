@@ -190,11 +190,14 @@ internal sealed partial class A320TabletLoading
             sessionToken).ConfigureAwait(false);
     }
 
-    public async Task ConfirmTakeoffAsync(string runway, CancellationToken sessionToken, int? availableMeters = null)
+    public async Task ConfirmTakeoffAsync(string runway, TakeoffPerformance performance, CancellationToken sessionToken,
+        int? availableMeters = null, bool enginesRunning = false)
     {
-        var actions = availableMeters.HasValue ? new[] { "intersection-perf", "intersection-confirm-perf", "intersection-verify-perf" }
+        var actions = enginesRunning ? new[] { "holding-takeoff-perf", "holding-takeoff-confirm-perf", "holding-takeoff-verify-perf" }
             : new[] { "perf", "confirm-perf", "verify-perf", "close-doors" };
-        await RunComputerAsync(new { airports = _airports, runway, availableMeters }, actions, sessionToken).ConfigureAwait(false);
+        await RunComputerAsync(new { airports = _airports, runway, availableMeters, v1 = performance.V1,
+            vr = performance.Vr, v2 = performance.V2, flexTemperature = performance.FlexTemperature },
+            actions, sessionToken).ConfigureAwait(false);
     }
 
     public Task ReleaseGroundEquipmentAsync(CancellationToken sessionToken) =>
@@ -506,14 +509,10 @@ internal sealed partial class A320TabletLoading
             return key("LSK6R");
         }
         if (action === "verify-perf") {
-            const v1 = local("FMGS_V1_PERF"), vr = local("FMGS_VR_PERF"), v2 = local("FMGS_V2_PERF");
-            const output = selector => {
-                const element = control(selector);
-                return element ? Number(element.value) : NaN;
-            };
-            return page === 17 && local("FMGS_SEND_TO_PERF") === 0 && v1 >= 100 && vr >= v1 && v2 >= vr
-                && (!expected.availableMeters
-                    || v1 === output("#output_v1") && vr === output("#output_vr") && v2 === output("#output_v2"))
+            return page === 17 && local("FMGS1_PERF_PAGE") === 0 && local("FMGS_SEND_TO_PERF") === 0
+                && local("FMGS_V1_PERF") === expected.v1 && local("FMGS_VR_PERF") === expected.vr
+                && local("FMGS_V2_PERF") === expected.v2 && local("FMGS_FLEX_PERF") === expected.flexTemperature
+                && local("INI_FLEX_TEMPERATURE") === expected.flexTemperature
                 ? "ready" : "waiting";
         }
         if (action === "close-doors") {

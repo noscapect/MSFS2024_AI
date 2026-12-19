@@ -165,8 +165,15 @@ internal sealed partial class A320TabletLoading
         return (weights[0], weights[1]);
     }
 
-    public async Task<string> StageTakeoffAsync(ImportedFlightPlan plan, double weight, CancellationToken sessionToken,
-        int? availableMeters = null)
+    internal sealed record TakeoffPerformance(int V1, int Vr, int V2, int FlexTemperature)
+    {
+        public bool UsesFlex => FlexTemperature > 0;
+        public string Thrust => UsesFlex ? $"FLX/MCT ({FlexTemperature}°C)" : "TOGA";
+        public string Summary => $"{V1}/{Vr}/{V2} kt, {Thrust}";
+    }
+
+    public async Task<TakeoffPerformance> StageTakeoffAsync(ImportedFlightPlan plan, double weight,
+        CancellationToken sessionToken, int? availableMeters = null, bool enginesRunning = false)
     {
         var runway = plan.OriginRunway.Trim().ToUpperInvariant();
         if (!Regex.IsMatch(runway, @"\A(?:0[1-9]|[12][0-9]|3[0-6])[LCR]?\z") || !(weight is >= 40000 and <= 80000))
@@ -190,7 +197,7 @@ internal sealed partial class A320TabletLoading
             flaps = availableMeters.HasValue ? "CONF 1+F" : flaps, availableMeters });
 
         Task<string?> EvaluateAsync(string action) => EvaluateTabletAsync(socket, serializer, ++requestId,
-            BuildTabletExpression(expected, availableMeters.HasValue ? "intersection-" + action : action, TakeoffControls), token);
+            BuildTabletExpression(expected, enginesRunning ? "holding-takeoff-" + action : action, TakeoffControls), token);
 
         if (await EvaluateAsync("open").ConfigureAwait(false) != "ready")
             throw new InvalidOperationException("The aircraft tablet could not open the Take Off page.");
@@ -199,8 +206,12 @@ internal sealed partial class A320TabletLoading
         if (await EvaluateAsync("calculate").ConfigureAwait(false) != "calculated")
             throw new InvalidOperationException("The tablet did not calculate takeoff performance.");
         await WaitForTakeoffAction("send", "sent", "The tablet did not produce valid takeoff data to send.").ConfigureAwait(false);
-        return await WaitForTakeoffAction("ack", "staged:", "The MCDU did not acknowledge the staged takeoff data.",
+        var staged = await WaitForTakeoffAction("ack", "staged:", "The MCDU did not acknowledge the staged takeoff speeds and thrust.",
             acceptPrefix: true).ConfigureAwait(false);
+        var match = Regex.Match(staged, @"\Astaged:(\d{3}),(\d{3}),(\d{3}),(\d{1,3})\z", RegexOptions.CultureInvariant);
+        if (!match.Success) throw new InvalidOperationException("The tablet returned invalid takeoff speeds or thrust.");
+        return new TakeoffPerformance(int.Parse(match.Groups[1].Value), int.Parse(match.Groups[2].Value),
+            int.Parse(match.Groups[3].Value), int.Parse(match.Groups[4].Value));
 
         async Task<string> WaitForTakeoffAction(string action, string result, string error, bool acceptPrefix = false)
         {
@@ -216,22 +227,22 @@ internal sealed partial class A320TabletLoading
         }
     }
 
-    public async Task<string> ConfigureIntersectionTakeoffAsync(ImportedFlightPlan plan, int availableMeters,
+    public async Task<TakeoffPerformance> ConfigureHoldingTakeoffAsync(ImportedFlightPlan plan, int? availableMeters,
         CancellationToken token)
     {
         var serializer = CreateSerializer();
         var expected = serializer.Serialize(new { airports = _airports });
         string? result;
         using (var socket = await ConnectAsync(serializer, token).ConfigureAwait(false))
-            result = await EvaluateTabletAsync(socket, serializer, 1, BuildTabletExpression(expected, "intersection-weight",
+            result = await EvaluateTabletAsync(socket, serializer, 1, BuildTabletExpression(expected, "holding-takeoff-weight",
                 """return JSON.stringify(sim("TOTAL WEIGHT", "kilograms"));"""), token).ConfigureAwait(false);
         if (result == "blocked")
-            throw new InvalidOperationException("The tablet blocked intersection takeoff preparation. Verify the loaded route, parking brake, engine state and IFR clearance.");
+            throw new InvalidOperationException("The tablet blocked holding-point takeoff preparation. Verify the loaded route, parking brake, engine state and IFR clearance.");
         if (result == null || !double.TryParse(result, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var weight) || !(weight is >= 40000 and <= 80000))
             throw new InvalidOperationException("The tablet could not read the current takeoff weight.");
-        var staged = await StageTakeoffAsync(plan, weight, token, availableMeters).ConfigureAwait(false);
-        await ConfirmTakeoffAsync(plan.OriginRunway, token, availableMeters).ConfigureAwait(false);
+        var staged = await StageTakeoffAsync(plan, weight, token, availableMeters, enginesRunning: true).ConfigureAwait(false);
+        await ConfirmTakeoffAsync(plan.OriginRunway, staged, token, availableMeters, enginesRunning: true).ConfigureAwait(false);
         return staged;
     }
 
@@ -334,11 +345,11 @@ internal sealed partial class A320TabletLoading
             if (climbAltitude) {
                 if (onGround || sim("L:INI_AP1_ON", "number") !== 1 || !ifrCleared) return "blocked";
             } else if (!onGround || !sim("BRAKE PARKING POSITION", "bool")) return "blocked";
-            else if (action.startsWith("intersection-")) {
+            else if (action.startsWith("holding-takeoff-")) {
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)
                     || !sim("GENERAL ENG COMBUSTION:1", "bool") || !sim("GENERAL ENG COMBUSTION:2", "bool")
                     || !ifrCleared) return "blocked";
-                action = action.slice("intersection-".length);
+                action = action.slice("holding-takeoff-".length);
             }
             else if (action === "taxi-identity" || action === "arrival-ground-identity") {
                 if (!(Math.abs(sim("GROUND VELOCITY", "knots")) <= 0.5)
@@ -492,6 +503,8 @@ internal sealed partial class A320TabletLoading
                     if (!visible(output)) return "blocked";
                     output.value = "";
                 }
+                const flexOutput = control("#output_flex");
+                if (flexOutput) flexOutput.value = "";
                 return click("#calculate") ? "calculated" : "blocked";
             }
 
@@ -500,13 +513,16 @@ internal sealed partial class A320TabletLoading
             const v2 = Number(value("#output_v2"));
             if (!(100 <= v1 && v1 <= vr && vr <= v2 && v2 <= 190)) return "waiting";
             if (intersection && !(Number(value("#output_mtow")) * 1000 >= takeoffWeight)) return "waiting";
+            const flexOutput = value("#output_flex").trim().toUpperCase();
+            const flex = value(toga) === "ON" || flexOutput === "TOGA" ? 0 : Number(flexOutput);
+            if (value(toga) !== "ON" && flexOutput !== "TOGA"
+                && !(Number.isInteger(flex) && flex > 0 && flex <= 100)) return "waiting";
             if (action === "send") return click("#send") ? "sent" : "waiting";
             if (action === "ack")
                 return sim("L:FMGS_SEND_TO_PERF", "number") === 1
                     && sim("L:FMGS_V1_PERF", "number") === v1 && sim("L:FMGS_VR_PERF", "number") === vr
                     && sim("L:FMGS_V2_PERF", "number") === v2
-                    ? "staged: " + v1 + "/" + vr + "/" + v2 + " kt for " + expected.runway
-                        + " (" + value("#input_flaps") + ", " + value("#input_surface") + ")"
+                    ? "staged:" + [v1, vr, v2, flex].join(",")
                     : "waiting";
             return "blocked";
         """;

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.FlightSimulator.SimConnect;
+using Msfs2024Ai.Copilot.AircraftAdapters.IniBuildsA320;
 
 namespace Msfs2024Ai.Copilot.FullFlight;
 
@@ -20,6 +21,7 @@ internal struct A320FlightSensors
         Nav3Mhz, Nav3Loc, Nav3Gs, Nav4Mhz, Nav4Loc, Nav4Gs, SpoilerHandle,
         SpeedDot, SpeedDashed, AutoThrottleActive, AutoThrottleArmed, NativeAtOn, NativeAthrLight,
         Nav3Cdi, Nav3Gsi, Nav4Cdi, Nav4Gsi, NativeApproachButton, GsxDeboarding;
+    public double McduFlexTemperature, ActiveFlexTemperature, PerfUplinkPending, NativeFlexDetent, NativeTogaDetent, FlexTargetN1;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string NextWaypoint;
 
     public bool FlapsClean => Math.Abs(FlapHandle) < 0.1
@@ -45,9 +47,21 @@ internal struct A320FlightSensors
     public bool WarningsClear => MasterWarning == 0 && NativeWarning == 0;
     public bool TaxiThrust => Throttle1 is >= -2 and <= 32 && Throttle2 is >= -2 and <= 32
         && N1First is >= 0 and <= 45 && N1Second is >= 0 and <= 45;
-    public bool TakeoffThrustVerified(double secondsSinceBrakeRelease) =>
-        N1First is >= 80 and <= 110 && N1Second is >= 80 and <= 110 && Math.Abs(N1First - N1Second) < 10
-        && GroundSpeed * 0.514444 >= 1.25 * secondsSinceBrakeRelease;
+    public bool MatchesTakeoffPerformance(A320TabletLoading.TakeoffPerformance performance) =>
+        ValidPerformance && PerfUplinkPending == 0 && V1 == performance.V1 && Vr == performance.Vr && V2 == performance.V2
+        && McduFlexTemperature == performance.FlexTemperature && ActiveFlexTemperature == performance.FlexTemperature;
+
+    public bool TakeoffDetentVerified(bool flex) =>
+        flex ? NativeFlexDetent == 1 && NativeTogaDetent == 0 : NativeTogaDetent == 1;
+
+    public bool TakeoffThrustVerified(double secondsSinceBrakeRelease, bool flex = false)
+    {
+        var minimumN1 = flex ? FlexTargetN1 - 8 : 80;
+        return (!flex || FlexTargetN1 is >= 65 and <= 110)
+            && N1First >= minimumN1 && N1First <= 110 && N1Second >= minimumN1 && N1Second <= 110
+            && Math.Abs(N1First - N1Second) < 10
+            && GroundSpeed * 0.514444 >= 1.25 * secondsSinceBrakeRelease;
+    }
     public bool ClimbDetent => Throttle1 is >= 66 and <= 82 && Throttle2 is >= 66 and <= 82;
     public bool IceProtectionRequired => Ice > 0.1 || (Oat <= 10 && (InCloud != 0 || ((int)Precipitation & 12) != 0));
     public bool IceProtectionSet => (Engine1AntiIce != 0) == IceProtectionRequired && (Engine2AntiIce != 0) == IceProtectionRequired;
@@ -95,7 +109,9 @@ internal struct A320FlightSensors
             ("L:INI_AT_ON", "Number"), ("L:INI_ATHR_LIGHT", "Number"),
             ("NAV CDI:3", "Number"), ("NAV GSI:3", "Number"),
             ("NAV CDI:4", "Number"), ("NAV GSI:4", "Number"), ("L:INI_APPROACH_BUTTON", "Number"),
-            ("L:FSDT_GSX_DEBOARDING_STATE", "Number")
+            ("L:FSDT_GSX_DEBOARDING_STATE", "Number"),
+            ("L:FMGS_FLEX_PERF", "Number"), ("L:INI_FLEX_TEMPERATURE", "Number"), ("L:FMGS_SEND_TO_PERF", "Number"),
+            ("L:INI_LEVER_IN_FLEX_MCT", "Number"), ("L:INI_LEVER_IN_TOGA", "Number"), ("L:INI_THRUST_FLEX_N1", "Number")
         })
             connection.AddToDataDefinition(Data.Flight, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0, SimConnect.SIMCONNECT_UNUSED);
         connection.AddToDataDefinition(Data.Flight, "GPS WP NEXT ID", null, SIMCONNECT_DATATYPE.STRING32, 0,

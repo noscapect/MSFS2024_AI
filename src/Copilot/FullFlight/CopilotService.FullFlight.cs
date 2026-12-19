@@ -36,6 +36,7 @@ internal sealed partial class CopilotService
     private double? _fullFlightPreviousGsxPassengerCount;
     private bool _fullFlightMcduPreparationStarted;
     private bool _fullFlightMcduPrepared;
+    private (ImportedFlightPlan Plan, A320TabletLoading.TakeoffPerformance Performance)? _fullFlightDeparturePerformance;
     private string _fullFlightMcduStatus = "Checking the aircraft's SimBrief import.";
     private string? _fullFlightBuiltInAtcStatus;
     private bool _fullFlightEquipmentRequested;
@@ -192,6 +193,7 @@ internal sealed partial class CopilotService
         _fullFlightTabletVerified = false;
         _fullFlightMcduPreparationStarted = false;
         _fullFlightMcduPrepared = false;
+        _fullFlightDeparturePerformance = null;
         _fullFlightMcduStatus = "Checking the aircraft's SimBrief import.";
         _fullFlight.Begin(_settings.FullFlightQuickDepart, _settings.FullFlightFastSetup);
         if (_fullFlight.FastSetup)
@@ -742,9 +744,10 @@ internal sealed partial class CopilotService
             AppendDashboardLog($"Full Flight verified live departure weights. ZFW {weights.ZeroFuelKg:N0} kg, estimated takeoff {weights.TakeoffKg:N0} kg.");
             await tablet.PrepareWeightsAsync(plan, weights.ZeroFuelKg, weights.TakeoffKg, token);
             var result = await tablet.StageTakeoffAsync(plan, weights.TakeoffKg, token);
-            await tablet.ConfirmTakeoffAsync(plan.OriginRunway, token);
+            await tablet.ConfirmTakeoffAsync(plan.OriginRunway, result, token);
             if (!ReferenceEquals(_fullFlightDeparture, departure)) return;
-            AppendDashboardLog($"Full Flight verified INIT B and confirmed MCDU takeoff data {result}.");
+            _fullFlightDeparturePerformance = (plan, result);
+            AppendDashboardLog($"Full Flight verified INIT B and confirmed MCDU takeoff data for runway {plan.OriginRunway}: {result.Summary}.");
             _fullFlightMcduStatus = "FMGS route, INIT B and takeoff data confirmed.";
             _fullFlightMcduPrepared = true;
         }

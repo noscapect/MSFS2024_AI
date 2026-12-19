@@ -314,8 +314,7 @@ internal sealed partial class CopilotService
             SendFlightThrottle(flight.Throttle.StabilizingCommands(A320ClimbSpeed.LimitedThrust(data.Ias, flight.V2, data.FlapLimit)));
             return;
         }
-        // The roll command leaves the levers in TOGA. After liftoff, leave
-        // that position alone until the climb schedule or an earlier CLB selection.
+        // Keep the takeoff detent until the climb schedule or an earlier CLB selection.
         if (flight.ClimbDetentCommanded || data.ClimbDetent || data.Agl >= 1500)
         {
             flight.ClimbDetentCommanded = true;

@@ -57,18 +57,21 @@ internal sealed class A320TaxiThrottle
 
     public bool CalibratedForTakeoff => _first.Climb.HasValue && _second.Climb.HasValue
         && _first.Toga.HasValue && _second.Toga.HasValue;
+    public bool CalibratedForFlex => _first.Flex.HasValue && _second.Flex.HasValue;
 
     public (int First, int Second) ClimbCommands() => (Axis.Scale(_first.Climb!.Value), Axis.Scale(_second.Climb!.Value));
     public (int First, int Second) TakeoffCommands() => (Axis.Scale(_first.Toga!.Value), Axis.Scale(_second.Toga!.Value));
+    public (int First, int Second) FlexCommands() => (Axis.Scale(_first.Flex!.Value), Axis.Scale(_second.Flex!.Value));
     public (int First, int Second) StabilizingCommands(double demand) =>
         (_first.Command(TaxiPositionLimit(demand)), _second.Command(TaxiPositionLimit(demand)));
 
     private static double TaxiPositionLimit(double demand) => Math.Max(0, Math.Min(demand, 0.60));
 
-    private readonly struct Axis(double idle, double climbLower, double? climb, double? toga)
+    private readonly struct Axis(double idle, double climbLower, double? climb, double? flex, double? toga)
     {
         public double? Climb { get; } = climb;
         public double? Toga { get; } = toga;
+        public double? Flex { get; } = flex;
 
         public static bool TryRead(Dictionary<string, double> settings, out Axis axis)
         {
@@ -79,10 +82,15 @@ internal sealed class A320TaxiThrottle
                 return false;
             double? climbCenter = settings.TryGetValue("climb_max", out var climbUpper) && climbUpper >= climb && climbUpper < 1
                 ? (climb + climbUpper) / 2 : null;
-            double? togaCenter = climbCenter.HasValue && settings.TryGetValue("toga_min", out var togaLower)
+            var hasTogaLower = settings.TryGetValue("toga_min", out var togaLower);
+            double? togaCenter = climbCenter.HasValue && hasTogaLower
                 && settings.TryGetValue("toga_max", out var togaUpper) && togaLower > climbUpper
                 && togaUpper >= togaLower && togaUpper <= 1 ? (togaLower + togaUpper) / 2 : null;
-            axis = new Axis((low + high) / 2, climb, climbCenter, togaCenter);
+            double? flexCenter = togaCenter.HasValue && settings.TryGetValue("flexmct_min", out var flexLower)
+                && settings.TryGetValue("flexmct_max", out var flexUpper)
+                && flexLower > climbUpper && flexUpper >= flexLower && flexUpper < togaLower
+                ? (flexLower + flexUpper) / 2 : null;
+            axis = new Axis((low + high) / 2, climb, climbCenter, flexCenter, togaCenter);
             return true;
         }
 

@@ -76,6 +76,23 @@ public sealed class A320TaxiTests
     }
 
     [TestMethod]
+    public void TakeoffThrottleUsesEachAxisFlexCalibration()
+    {
+        var throttle = A320TaxiThrottle.Parse(new[]
+        {
+            "[axis_1]", "idle_min=-0.55", "idle_max=-0.45", "climb_min=-0.05", "climb_max=0.05",
+            "flexmct_min=0.45", "flexmct_max=0.55", "toga_min=0.95", "toga_max=1",
+            "[axis_2]", "idle_min=-0.61", "idle_max=-0.51", "climb_min=-0.09", "climb_max=0.01",
+            "flexmct_min=0.30", "flexmct_max=0.45", "toga_min=0.95", "toga_max=1"
+        });
+        Assert.IsNotNull(throttle);
+        Assert.IsTrue(throttle.CalibratedForTakeoff);
+        Assert.IsTrue(throttle.CalibratedForFlex);
+        Assert.AreEqual((8192, 6144), throttle.FlexCommands());
+        Assert.AreEqual((15973, 15973), throttle.TakeoffCommands());
+    }
+
+    [TestMethod]
     public void HeathrowHoldStopsBeforeTheSameRunwayCrossing()
     {
         const string instruction = "KLM 1701 , taxi to and hold short of runway 27R using taxiway B L21 A A3 A2 cross runway 27R A1. Contact tower on 118.705 when ready.";

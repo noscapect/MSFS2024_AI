@@ -481,6 +481,31 @@ public sealed class A320AirborneTests
     }
 
     [TestMethod]
+    public void FlexTakeoffRequiresTheConfirmedTemperatureAndNativeDetentWithReducedN1()
+    {
+        var flex = new A320TabletLoading.TakeoffPerformance(137, 137, 140, 58);
+        var sensors = new A320FlightSensors
+        {
+            V1 = 137, Vr = 137, V2 = 140, RunwayLength = 9803, McduFlexTemperature = 58,
+            ActiveFlexTemperature = 58, NativeFlexDetent = 1, FlexTargetN1 = 78.4,
+            N1First = 78, N1Second = 77.5, GroundSpeed = 63.8
+        };
+        Assert.IsTrue(sensors.MatchesTakeoffPerformance(flex));
+        Assert.IsTrue(sensors.TakeoffDetentVerified(flex: true));
+        Assert.IsTrue(sensors.TakeoffThrustVerified(12, flex: true));
+        Assert.IsFalse(sensors.TakeoffThrustVerified(12));
+        sensors.NativeTogaDetent = 1;
+        Assert.IsFalse(sensors.TakeoffDetentVerified(flex: true));
+        sensors.PerfUplinkPending = 1;
+        Assert.IsFalse(sensors.MatchesTakeoffPerformance(flex));
+        sensors.PerfUplinkPending = 0;
+        sensors.ActiveFlexTemperature = 0;
+        Assert.IsFalse(sensors.MatchesTakeoffPerformance(flex));
+        sensors.McduFlexTemperature = 0;
+        Assert.IsTrue(sensors.MatchesTakeoffPerformance(flex with { FlexTemperature = 0 }));
+    }
+
+    [TestMethod]
     public void RunwayRetryRequiresRemainingRunwayAndCorrectAlignment()
     {
         var runway = new TaxiRunway(new TaxiPosition(1500, 0), 90, 3000, 45, "09", "27");

@@ -113,6 +113,17 @@ public sealed class A320ArrivalProfileTests
     }
 
     [TestMethod]
+    public void ClearedLocalizerVectorCanInterceptFromEitherSideAtMoreThanThirtyDegrees()
+    {
+        var west = new A320ArrivalProfile.Final(18, -5, 183);
+        var east = new A320ArrivalProfile.Final(18, 5, 183);
+        Assert.IsTrue(west.AcceptVector(225, 181, 0, maximumAngle: 65));
+        Assert.IsTrue(east.AcceptVector(140, 181, 0, maximumAngle: 65));
+        Assert.IsFalse(west.AcceptVector(140, 181, 0, maximumAngle: 65));
+        Assert.IsFalse(east.AcceptVector(225, 181, 0, maximumAngle: 65));
+    }
+
+    [TestMethod]
     public void DownwindDistanceDoesNotForceTerminalDescent()
     {
         var ils = new A320TabletLoading.ArrivalIls(110100000, 180, 7, 2000, 0, 0, 180, 0);

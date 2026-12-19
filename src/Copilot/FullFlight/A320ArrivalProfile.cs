@@ -13,10 +13,10 @@ internal sealed class A320ArrivalProfile
         public bool CanGuide(double courseError, bool tracking) =>
             Inbound && Along <= 25 && courseError <= (tracking ? 95 : 75);
 
-        public bool AcceptVector(double heading, double magneticCourse, double levelBy)
+        public bool AcceptVector(double heading, double magneticCourse, double levelBy, double maximumAngle = 30)
         {
             var angle = TaxiPosition.Turn(magneticCourse, heading);
-            if (Math.Abs(angle) > 30) return false;
+            if (Math.Abs(angle) > maximumAngle) return false;
             var projected = Cross + Math.Tan(angle * Math.PI / 180) * Math.Max(0, Along - levelBy);
             return Math.Abs(projected) <= 0.6 || (Cross * angle < 0 && projected * Cross <= 0);
         }

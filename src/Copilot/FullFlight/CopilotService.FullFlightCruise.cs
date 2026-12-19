@@ -485,7 +485,13 @@ internal sealed partial class CopilotService
             AppendDashboardLog("Full Flight restored AP1 and returned the flight axes to neutral.");
         }
         flight.CruiseHeading = data.Heading;
-        if (flight.DescentStarted && (flight.UsingFinalHeading || data.ApproachArmed || data.LocalizerCaptured != 0)) return;
+        if (flight.DescentStarted && (flight.ArrivalHeading.HasValue || data.ApproachArmed || data.LocalizerCaptured != 0
+            || Volatile.Read(ref flight.ArrivalVector) != null))
+        {
+            flight.NavLostSince = default;
+            flight.GuardingSchipholVor = false;
+            return;
+        }
         if (flight.Plan.DestinationIcao == "EHAM" && !Volatile.Read(ref flight.SchipholVorCleared)
             && (string.Equals(data.NextWaypoint?.Trim(), "SPL", StringComparison.OrdinalIgnoreCase)
                 || flight.GuardingSchipholVor && string.IsNullOrWhiteSpace(data.NextWaypoint)))
@@ -505,8 +511,6 @@ internal sealed partial class CopilotService
             return;
         }
         flight.GuardingSchipholVor = false;
-        if (flight.DescentStarted && (flight.UsingFinalHeading || data.ApproachArmed || data.LocalizerCaptured != 0
-            || Volatile.Read(ref flight.ArrivalVector) != null)) return;
         if (data.ManagedHeading)
         {
             if (!flight.ManagedNavVerified)
@@ -518,6 +522,12 @@ internal sealed partial class CopilotService
         flight.ManagedNavVerified = false;
         if (flight.NavLostSince == default)
         {
+            flight.NavLostSince = now;
+            SendA320FlightCommand("1 (>L:INI_FCU_MANAGED_HEADING_BUTTON)");
+        }
+        else if (flight.DescentStarted && Volatile.Read(ref flight.ApproachClearance)?.Runway == flight.Plan.DestinationRunway)
+        {
+            if (now - flight.NavLostSince < TimeSpan.FromSeconds(5)) return;
             flight.NavLostSince = now;
             SendA320FlightCommand("1 (>L:INI_FCU_MANAGED_HEADING_BUTTON)");
         }

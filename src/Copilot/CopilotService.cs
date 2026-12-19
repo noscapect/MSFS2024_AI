@@ -12866,6 +12866,7 @@ internal sealed partial class CopilotService : Form
         _sayIntentionsRefreshInProgress = true;
         try
         {
+            _sayIntentionsClient.LogMasterVolume();
             var result = await _sayIntentionsClient
                 .DiscoverAsync(_sayIntentionsCancellation.Token);
             _sayIntentionsRuntime.SetFlight(result.Context);

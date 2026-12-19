@@ -1,4 +1,5 @@
 using System.Net.Http;
+using Msfs2024Ai.Copilot.Diagnostics;
 
 namespace Msfs2024Ai.Copilot.SayIntentions;
 
@@ -9,6 +10,7 @@ internal sealed class SayIntentionsClient : IDisposable
 
     private readonly HttpClient _localClient;
     private readonly HttpClient _apiClient;
+    private int _lastMasterVolume = -1;
 
     public SayIntentionsClient()
         : this(new HttpClientHandler(), new HttpClientHandler())
@@ -49,6 +51,38 @@ internal sealed class SayIntentionsClient : IDisposable
         catch (HttpRequestException)
         {
             return SayIntentionsDiscoveryResult.ClientUnavailable();
+        }
+    }
+
+    internal void LogMasterVolume()
+    {
+        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SayIntentionsAI", "config.ini");
+        try
+        {
+            const string prefix = "MASTER_VOL=";
+            foreach (var line in File.ReadLines(path))
+            {
+                var setting = line.Trim();
+                if (!setting.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (int.TryParse(setting.Substring(prefix.Length), out var volume) && volume is >= 0 and <= 100
+                    && volume != _lastMasterVolume)
+                {
+                    AppLog.Write(_lastMasterVolume < 0
+                        ? $"SayIntentions saved master volume observed at {volume}%."
+                        : $"SayIntentions saved master volume changed from {_lastMasterVolume}% to {volume}%.");
+                    _lastMasterVolume = volume;
+                }
+                break;
+            }
+        }
+        catch (IOException)
+        {
+            // The client may be rewriting its settings. Check again on the next poll.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Settings diagnostics are optional.
         }
     }
 
@@ -180,6 +214,7 @@ internal sealed class SayIntentionsClient : IDisposable
         bool enabled,
         CancellationToken cancellationToken = default)
     {
+        AppLog.Write($"SayIntentions communications request SIAI_COPILOT={(enabled ? 1 : 0)}.");
         var json = await GetSapiJsonAsync(
                 context,
                 "setVar",

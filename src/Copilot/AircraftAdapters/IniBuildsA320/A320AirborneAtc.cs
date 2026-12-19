@@ -12,7 +12,8 @@ internal sealed partial class A320TabletLoading
 
     internal sealed record TakeoffAuthority(string Identity, string Runway, int InitialAltitude);
     internal sealed record AltitudeClearance(int Feet, bool Descent = false);
-    internal sealed record ArrivalClearance(string? Runway = null, int? Heading = null, bool Land = false, bool AltitudeRestricted = false);
+    internal sealed record ArrivalClearance(string? Runway = null, int? Heading = null, bool Land = false,
+        bool AltitudeRestricted = false, bool LocalizerIntercept = false);
 
     internal static string? ReadTakeoffRunway(string message)
     {
@@ -76,14 +77,19 @@ internal sealed partial class A320TabletLoading
         var runway = ReadRunway(message);
         if (runway != null && Regex.IsMatch(message, @"\bcleared\s+to\s+land\b", RegexOptions.IgnoreCase))
             return new ArrivalClearance(runway, Land: true);
-        if (runway != null && IsApproachClearance(message) && Regex.IsMatch(message, @"\bILS\b", RegexOptions.IgnoreCase))
-            return new ArrivalClearance(runway, AltitudeRestricted:
-                Regex.IsMatch(message, @"\b(?:maintain|descend|above|below|until|altitude|at least)\b", RegexOptions.IgnoreCase));
-        if (!arrivalStarted) return null;
+        var approach = runway != null && IsApproachClearance(message)
+            && Regex.IsMatch(message, @"\bILS\b", RegexOptions.IgnoreCase);
+        if (!arrivalStarted && !approach) return null;
         var heading = Regex.Match(message, @"\b(?:turn\s+(?:left|right)(?:\s+to)?(?:\s+heading)?|(?:fly|maintain)\s+heading)\s+(\d{1,3})\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        return heading.Success && int.TryParse(heading.Groups[1].Value, out var degrees) && degrees is >= 0 and <= 360
-            ? new ArrivalClearance(Heading: degrees % 360) : null;
+        int? vector = heading.Success && int.TryParse(heading.Groups[1].Value, out var degrees) && degrees is >= 0 and <= 360
+            ? degrees % 360 : null;
+        if (!approach && !vector.HasValue) return null;
+        return new ArrivalClearance(approach ? runway : null, vector,
+            AltitudeRestricted: approach && Regex.IsMatch(message,
+                @"\b(?:maintain|descend|above|below|until|altitude|at least)\b", RegexOptions.IgnoreCase),
+            LocalizerIntercept: vector.HasValue && (approach || Regex.IsMatch(message,
+                @"\bintercept\s+(?:the\s+)?(?:ILS\s+)?(?:locali[sz]er|LOC)\b", RegexOptions.IgnoreCase)));
     }
 
     internal static int? ReadArrivalQnh(string message)
@@ -187,7 +193,8 @@ internal sealed partial class A320TabletLoading
                         && acknowledgedArrivals.Add(readback.EventKey))
                     {
                         arrivalStarted = true;
-                        arrivalCleared?.Invoke(acknowledged);
+                        // Only the controller transcript supplies a heading assignment.
+                        arrivalCleared?.Invoke(acknowledged with { Heading = null, LocalizerIntercept = false });
                         AppLog.Write($"Full Flight verified built-in ATC arrival readback: {readback.text}");
                     }
                 var lastTakeoff = Array.FindLastIndex(messages, line => ReadTakeoffRunway(line) == authority.Runway);

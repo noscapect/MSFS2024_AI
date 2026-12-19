@@ -170,6 +170,8 @@ public sealed class A320AirborneTests
     [DataRow("KLM 1701, runway 18 right, cleared to land.", true, "18R", -1, true)]
     [DataRow("KLM 1701, turn left heading 055.", true, null, 55, false)]
     [DataRow("KLM 1701, fly heading 360.", true, null, 0, false)]
+    [DataRow("10 miles from AM621. Turn right heading 140. Descend to altitude 2,000 feet, speed greater than 160 until established on the localizer. Cleared for the ILS runway 18R approach.", true, "18R", 140, false)]
+    [DataRow("Turn right heading 225 to intercept the localizer.", true, null, 225, false)]
     [DataRow("KLM 1701, turn left heading 055.", false, null, -1, false)]
     [DataRow("KLM 1701, expect ILS runway 06 approach.", true, null, -1, false)]
     [DataRow("KLM 1701, runway 06, go around.", true, null, -1, false)]
@@ -179,6 +181,7 @@ public sealed class A320AirborneTests
         Assert.AreEqual(runway, clearance?.Runway);
         Assert.AreEqual(heading, clearance?.Heading ?? -1);
         Assert.AreEqual(landing, clearance?.Land ?? false);
+        if (heading is 140 or 225) Assert.IsTrue(clearance?.LocalizerIntercept == true);
         if (runway == null && heading < 0) Assert.IsNull(clearance);
     }
 
